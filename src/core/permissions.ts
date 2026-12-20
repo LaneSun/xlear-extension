@@ -8,13 +8,14 @@
  * **`permissions.request` 必须处在用户输入的同步路径上**：Firefox 会报
  * `permissions.request may only be called from a user input handler`，
  * 先 `await permissions.contains(...)` 再申请就已经太晚（手势令牌在第一个 await 处失效）。
- * 因此这里两个函数都不做任何前置 await，调用方必须**在点击处理函数里先拿到 Promise 再等**：
+ * 因此这里函数都不做任何前置 await，调用方必须**在点击处理函数里先拿到 Promise 再等**：
  *
  *     const granted = requestServerPermission();
  *     await granted;   // 任何 await 都放在 request 之后
  */
 import { browser } from "wxt/browser";
 import { SERVER_ORIGIN_PATTERN } from "./server.ts";
+import { X_MATCHES } from "../x/selectors.ts";
 
 /**
  * 扩展干活需要的全部域名：服务端（拉列表、提交举报）与 X（隐藏帖子）。
@@ -23,7 +24,7 @@ import { SERVER_ORIGIN_PATTERN } from "./server.ts";
  * 不请求一次，内容脚本不会跑、"什么都不会发生"，而服务端 fetch 也会被 CORS 挡下。
  * 所以首启页要把这几个域名一起要下来。
  */
-const REQUIRED_ORIGINS = [SERVER_ORIGIN_PATTERN, "https://x.com/*", "https://twitter.com/*"];
+export const REQUIRED_ORIGINS = [SERVER_ORIGIN_PATTERN, ...X_MATCHES];
 
 /** 只查不给：没有手势要求，可以在任意时刻调用。 */
 export function hasRequiredOrigins(): Promise<boolean> {
@@ -56,4 +57,11 @@ export function requestHostPermission(url: string): Promise<boolean> {
   const pattern = originPattern(url);
   if (!pattern) return Promise.resolve(false);
   return browser.permissions.request({ origins: [pattern] });
+}
+
+/** 撤销用户填写的域名权限（更换或清空 WebDAV 地址时用）。 */
+export function removeHostPermission(url: string): Promise<boolean> {
+  const pattern = originPattern(url);
+  if (!pattern) return Promise.resolve(false);
+  return browser.permissions.remove({ origins: [pattern] });
 }

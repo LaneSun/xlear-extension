@@ -1,13 +1,29 @@
 /** 严格消费分页 NDJSON：任何截断、错误尾行或不前进的游标都使整次快照失败。 */
 import type { SnapshotLine } from "../../contract/types.ts";
 
-export async function readSnapshotPages(
+export interface SnapshotReadResult {
+  count: number;
+  version: number | null;
+}
+
+export async function readSnapshotStream(
   listId: string,
   fetchPage: (cursor: string | null) => Promise<Response>,
-  onRecord: (line: SnapshotLine) => void,
-): Promise<number> {
+  onBatch: (batch: SnapshotLine[]) => Promise<void> | void,
+  batchSize = 1500,
+): Promise<SnapshotReadResult> {
   let cursor: string | null = null;
   let total = 0;
+  let version: number | null = null;
+  let pageIndex = 0;
+  const batch: SnapshotLine[] = [];
+
+  const flush = async () => {
+    if (batch.length === 0) return;
+    const outgoing = batch.splice(0, batch.length);
+    await onBatch(outgoing);
+  };
+
   do {
     const response = await fetchPage(cursor);
     if (!response.ok) throw new Error(`Snapshot HTTP ${response.status}`);
@@ -17,7 +33,8 @@ export async function readSnapshotPages(
     let buffer = "";
     let footer: { next: string | null } | null = null;
     let lastId: string | null = null;
-    const line = (raw: string) => {
+
+    const line = async (raw: string) => {
       if (!raw.trim()) return;
       if (footer) throw new Error("Unexpected data after snapshot footer");
       const parsed: unknown = JSON.parse(raw);
@@ -31,6 +48,17 @@ export async function readSnapshotPages(
       if ("done" in parsed) {
         if (!("nextCursor" in parsed) || typeof parsed.done !== "boolean") {
           throw new Error("Invalid snapshot footer");
+        }
+        if ("version" in parsed) {
+          if (
+            typeof parsed.version !== "number" ||
+            !Number.isSafeInteger(parsed.version) ||
+            parsed.version < 0
+          ) {
+            throw new Error("Invalid snapshot version");
+          }
+          // 首屏的 version 是扫描开始前的保守水位；后续页即使更高也不覆盖。
+          if (pageIndex === 0 && version === null) version = parsed.version;
         }
         const next = parsed.nextCursor;
         if (
@@ -62,7 +90,7 @@ export async function readSnapshotPages(
         throw new Error("Invalid snapshot entry");
       }
       lastId = parsed.userId;
-      onRecord({
+      batch.push({
         listId,
         userId: parsed.userId,
         at,
@@ -71,6 +99,7 @@ export async function readSnapshotPages(
           : {}),
       });
       total++;
+      if (batch.length >= batchSize) await flush();
     };
     try {
       for (;;) {
@@ -79,20 +108,40 @@ export async function readSnapshotPages(
         buffer += chunk.value;
         let end: number;
         while ((end = buffer.indexOf("\n")) >= 0) {
-          line(buffer.slice(0, end));
+          await line(buffer.slice(0, end));
           buffer = buffer.slice(end + 1);
         }
         if (buffer.length > 65_536) {
           throw new Error("Snapshot line is too long");
         }
       }
-      line(buffer);
+      await line(buffer);
       if (!footer) throw new Error("Snapshot was truncated");
       cursor = (footer as { next: string | null }).next;
     } finally {
       await reader.cancel().catch(() => {});
       reader.releaseLock();
     }
+    pageIndex++;
   } while (cursor !== null);
-  return total;
+
+  await flush();
+  return { count: total, version };
+}
+
+/** 旧接口：逐条回调，返回条目总数。 */
+export async function readSnapshotPages(
+  listId: string,
+  fetchPage: (cursor: string | null) => Promise<Response>,
+  onRecord: (line: SnapshotLine) => void,
+): Promise<number> {
+  const result = await readSnapshotStream(
+    listId,
+    fetchPage,
+    (batch) => {
+      for (const line of batch) onRecord(line);
+    },
+    1500,
+  );
+  return result.count;
 }

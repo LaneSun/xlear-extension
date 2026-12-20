@@ -6,6 +6,7 @@ import { signal } from "@preact/signals";
 // 只取叶子模块，不经过桶文件：内容脚本的产物越小越好。
 import { normalizeLocale, type Locale } from "../../contract/i18n/index.ts";
 import { browser } from "wxt/browser";
+import type { LocaleSetting } from "./settings.ts";
 
 export const localeSignal = signal<Locale>("en");
 
@@ -17,7 +18,13 @@ function browserLocale(): Locale {
   }
 }
 
-export function applyLocale(configured: "auto" | Locale): Locale {
-  localeSignal.value = configured === "auto" ? browserLocale() : configured;
+/** 纯函数：把配置里的语言解析成具体语言；auto 时读取浏览器界面语言并回退英文。 */
+export function resolveLocale(configured: LocaleSetting): Locale {
+  if (configured === "auto") return browserLocale();
+  return normalizeLocale(configured) ?? "en";
+}
+
+export function applyLocale(configured: LocaleSetting): Locale {
+  localeSignal.value = resolveLocale(configured);
   return localeSignal.value;
 }

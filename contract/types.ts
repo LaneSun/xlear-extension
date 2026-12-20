@@ -93,8 +93,6 @@ export interface ReportSubmission {
   tweet: {
     id: string;
     url?: string;
-    /** 兼容旧本地队列的遗留字段；服务端 schema 会忽略，不落库。 */
-    text?: string;
     capturedAt?: string;
   };
 }

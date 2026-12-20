@@ -1,51 +1,57 @@
 /**
- * 本地存储。
+ * 本地存储（IndexedDB）。
  *
  * 过滤条目可能有几十万条，`storage.local` 的容量撑不住，因此集合类数据放 IndexedDB：
- * - `filtered`：在线列表的缓存，按账号 ID 建主键，另按列表建多值索引；退订只停用、不清空；
- * - `overlay`：用户提交后立刻生效的本地覆盖（平台尚未审核）；
+ * - `server_entries`：在线列表缓存，按 (listId, userId) 唯一；退订只停用、不清空；
+ * - `local_list_entries`：用户本地列表的条目；
+ * - `pending_overrides`：已提交但平台尚未复核、本地先行生效的覆盖；
  * - `allow`：用户手动「仍然显示」的账号，优先级最高；
- * - `outbox`：提交失败待重试的举报。
+ * - `outbox`：提交失败待重试的举报；
+ * - `meta`：每个在线列表的同步版本与最近同步时间。
  */
-import { type DBSchema, type IDBPDatabase, openDB } from "idb";
 import {
-  mergeOverlay,
-  type OverlayEvidence,
-  takeOverCoveredOverlay,
-  withOverlayLists,
-} from "./overlay.ts";
+  type DBSchema,
+  type IDBPDatabase,
+  type IDBPTransaction,
+  openDB,
+  type StoreNames,
+  unwrap,
+} from "idb";
+import { type OverlayEvidence, overlayEvidence } from "./overlay.ts";
 
-export interface FilteredRecord {
+export interface ServerEntryRecord {
+  listId: string;
   userId: string;
-  /** 差量里带着 @handle，存下来列表/卡片才能显示成人看得懂的名字。 */
   screenName?: string;
-  lists: string[];
+  screenNameLower?: string;
   at: number;
+  gen?: number;
+  addedInGen?: number;
 }
 
-/** 允许列表里的一条记录（不再隐藏某个账号）。 */
+export interface LocalListEntryRecord {
+  listId: string;
+  userId: string;
+  screenName?: string;
+  screenNameLower?: string;
+  addedAt: number;
+  evidence?: OverlayEvidence;
+}
+
+export interface PendingOverrideRecord {
+  listId: string;
+  userId: string;
+  screenName?: string;
+  screenNameLower?: string;
+  addedAt: number;
+  evidence?: OverlayEvidence;
+}
+
 export interface AllowRecord {
   userId: string;
-  /** 没有名字的历史记录会从本地库补齐；补不到就只显示 ID。 */
   screenName?: string;
+  screenNameLower?: string;
   at: number;
-}
-
-export interface OverlayRecord {
-  userId: string;
-  screenName?: string;
-  lists: string[];
-  addedAt: number;
-  /** 证据属于列表成员关系，同一账号的不同理由不能共用最后一条帖子。 */
-  evidence?: Record<string, OverlayEvidence>;
-  /**
-   * 用户点屏蔽时所在的那条帖子。
-   *
-   * 本地列表只要账号就够用，但采纳成在线列表后要按举报契约复核 —— 举报的证据是**帖子**，
-   * 所以这两项必须一起留下来。补上之前建的条目没有它们，就永远只做本地覆盖（不上传）。
-   */
-  tweetId?: string;
-  tweetUrl?: string;
 }
 
 export interface OutboxRecord {
@@ -55,57 +61,350 @@ export interface OutboxRecord {
   screenName?: string;
   tweetId: string;
   tweetUrl?: string;
-  tweetText?: string;
   createdAt: number;
   attempts: number;
   lastError?: string;
 }
 
+export interface ListSyncMeta {
+  listId: string;
+  version: number;
+  lastSyncAt: number;
+  entries: number;
+  syncGen?: number;
+}
+
+export interface ExportDataV2 {
+  version: 2;
+  exportedAt: number;
+  localEntries: LocalListEntryRecord[];
+  pendingOverrides: PendingOverrideRecord[];
+  allow: AllowRecord[];
+  outbox: OutboxRecord[];
+}
+
+interface LegacyFilteredRecord {
+  userId: string;
+  screenName?: string;
+  lists: string[];
+  at: number;
+}
+
+interface LegacyOverlayRecord {
+  userId: string;
+  screenName?: string;
+  lists: string[];
+  addedAt: number;
+  evidence?: Record<string, OverlayEvidence>;
+  tweetId?: string;
+  tweetUrl?: string;
+}
+
+type EntryStoreName = "server_entries" | "local_list_entries" | "pending_overrides";
+
 interface XlearDB extends DBSchema {
-  filtered: {
-    key: string;
-    value: FilteredRecord;
-    indexes: { byList: string };
+  server_entries: {
+    key: [string, string];
+    value: ServerEntryRecord;
+    indexes: { byList: string; byUser: string; byScreenName: string };
   };
-  overlay: {
-    key: string;
-    value: OverlayRecord;
+  local_list_entries: {
+    key: [string, string];
+    value: LocalListEntryRecord;
+    indexes: { byList: string; byUser: string; byScreenName: string };
+  };
+  pending_overrides: {
+    key: [string, string];
+    value: PendingOverrideRecord;
+    indexes: { byList: string; byUser: string; byScreenName: string };
   };
   allow: {
     key: string;
     value: AllowRecord;
+    indexes: { byScreenName: string };
   };
   outbox: {
     key: number;
     value: OutboxRecord;
-    indexes: { byCreated: number };
+    indexes: {
+      byCreated: number;
+      byTriple: [string, string, string];
+    };
+  };
+  meta: {
+    key: string;
+    value: ListSyncMeta;
+  };
+  legacy_overlay: {
+    key: string;
+    value: LegacyOverlayRecord;
+  };
+  // v1 存储；只在升级事务里访问，升级后删除。
+  filtered: {
+    key: string;
+    value: LegacyFilteredRecord;
+    indexes: { byList: string };
+  };
+  overlay: {
+    key: string;
+    value: LegacyOverlayRecord;
   };
 }
 
-const DB_NAME = "xlear";
-const DB_VERSION = 1;
+export const DB_NAME = "xlear";
+export const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<XlearDB>> | null = null;
 
 function db(): Promise<IDBPDatabase<XlearDB>> {
   if (!dbPromise) {
-    dbPromise = openDB<XlearDB>(DB_NAME, DB_VERSION, {
-      upgrade(database) {
-        const filtered = database.createObjectStore("filtered", {
-          keyPath: "userId",
-        });
-        filtered.createIndex("byList", "lists", { multiEntry: true });
-        database.createObjectStore("overlay", { keyPath: "userId" });
-        database.createObjectStore("allow", { keyPath: "userId" });
-        const outbox = database.createObjectStore("outbox", {
-          keyPath: "id",
-          autoIncrement: true,
-        });
-        outbox.createIndex("byCreated", "createdAt");
+    const opened = openDB<XlearDB>(DB_NAME, DB_VERSION, {
+      upgrade(database, oldVersion, _newVersion, transaction) {
+        upgradeDatabase(database, oldVersion, transaction);
       },
+      terminated() {
+        dbPromise = null;
+      },
+      blocking(_currentVersion, _blockedVersion, event) {
+        (event.target as IDBDatabase | null)?.close();
+        dbPromise = null;
+      },
+    });
+    dbPromise = opened.catch((error) => {
+      dbPromise = null;
+      throw error;
     });
   }
   return dbPromise;
+}
+
+/** 仅供测试：关闭连接并清空缓存句柄。 */
+export async function closeDbForTest(): Promise<void> {
+  const pending = dbPromise;
+  dbPromise = null;
+  if (!pending) return;
+  const database = await pending.catch(() => null);
+  database?.close();
+}
+
+function createEntryStore(
+  database: IDBPDatabase<XlearDB>,
+  name: EntryStoreName,
+): void {
+  const store = database.createObjectStore(name, {
+    keyPath: ["listId", "userId"],
+  });
+  store.createIndex("byList", "listId");
+  store.createIndex("byUser", "userId");
+  store.createIndex("byScreenName", "screenNameLower");
+}
+
+function upgradeDatabase(
+  database: IDBPDatabase<XlearDB>,
+  oldVersion: number,
+  transaction: IDBPTransaction<XlearDB, StoreNames<XlearDB>[], "versionchange">,
+): void {
+  const rawTx = unwrap(transaction);
+
+  if (oldVersion < 1) {
+    createEntryStore(database, "server_entries");
+    createEntryStore(database, "local_list_entries");
+    createEntryStore(database, "pending_overrides");
+    const allow = database.createObjectStore("allow", { keyPath: "userId" });
+    allow.createIndex("byScreenName", "screenNameLower");
+    const outbox = database.createObjectStore("outbox", {
+      keyPath: "id",
+      autoIncrement: true,
+    });
+    outbox.createIndex("byCreated", "createdAt");
+    outbox.createIndex("byTriple", ["userId", "tweetId", "listId"], {
+      unique: true,
+    });
+    database.createObjectStore("meta", { keyPath: "listId" });
+    database.createObjectStore("legacy_overlay", { keyPath: "userId" });
+    return;
+  }
+
+  if (oldVersion !== 1) return;
+
+  // 1. 新建 v2 的存储。
+  createEntryStore(database, "server_entries");
+  createEntryStore(database, "local_list_entries");
+  createEntryStore(database, "pending_overrides");
+  database.createObjectStore("meta", { keyPath: "listId" });
+  database.createObjectStore("legacy_overlay", { keyPath: "userId" });
+
+  // 2. allow：补 byScreenName 索引并补齐 screenNameLower。
+  const rawAllow = rawTx.objectStore("allow");
+  rawAllow.createIndex("byScreenName", "screenNameLower");
+  const allowCursorRequest = rawAllow.openCursor();
+  allowCursorRequest.onsuccess = () => {
+    const cursor = allowCursorRequest.result;
+    if (!cursor) return;
+    const record = cursor.value as Record<string, unknown>;
+    const screenName = typeof record.screenName === "string" &&
+        record.screenName.length > 0
+      ? record.screenName
+      : undefined;
+    const next: Record<string, unknown> = { ...record };
+    if (screenName) next.screenNameLower = screenName.toLowerCase();
+    else delete next.screenNameLower;
+    cursor.update(next);
+    cursor.continue();
+  };
+
+  // 3. outbox：按三元组去重、去掉 tweetText，然后建唯一索引。
+  const rawOutbox = rawTx.objectStore("outbox");
+  const seenOutbox = new Set<string>();
+  const outboxCursorRequest = rawOutbox.openCursor();
+  outboxCursorRequest.onsuccess = () => {
+    const cursor = outboxCursorRequest.result;
+    if (!cursor) {
+      rawOutbox.createIndex(
+        "byTriple",
+        ["userId", "tweetId", "listId"],
+        { unique: true },
+      );
+      return;
+    }
+    const record = cursor.value as Record<string, unknown>;
+    const triple = JSON.stringify([
+      record.userId,
+      record.tweetId,
+      record.listId,
+    ]);
+    if (seenOutbox.has(triple)) {
+      cursor.delete();
+    } else {
+      seenOutbox.add(triple);
+      if ("tweetText" in record) {
+        const copy = { ...record };
+        delete copy.tweetText;
+        cursor.update(copy);
+      }
+    }
+    cursor.continue();
+  };
+
+  // 4. filtered：拆成 (listId, userId) 行写入 server_entries，然后删掉旧存储。
+  const rawFiltered = rawTx.objectStore("filtered");
+  const serverStore = rawTx.objectStore("server_entries");
+  const filteredCursorRequest = rawFiltered.openCursor();
+  filteredCursorRequest.onsuccess = () => {
+    const cursor = filteredCursorRequest.result;
+    if (!cursor) {
+      database.deleteObjectStore("filtered");
+      return;
+    }
+    const record = cursor.value as unknown as Record<string, unknown>;
+    const userId = String(record.userId ?? "");
+    const at = typeof record.at === "number" ? record.at : 0;
+    const screenName = typeof record.screenName === "string"
+      ? record.screenName
+      : undefined;
+    const screenNameLower = typeof record.screenNameLower === "string"
+      ? record.screenNameLower
+      : undefined;
+    const lists = Array.isArray(record.lists)
+      ? record.lists.filter((id): id is string => typeof id === "string")
+      : [];
+    for (const listId of new Set(lists)) {
+      if (!listId || !userId) continue;
+      const row: Record<string, unknown> = { listId, userId, at };
+      if (screenName !== undefined) {
+        row.screenName = screenName;
+        row.screenNameLower = screenNameLower ?? screenName.toLowerCase();
+      } else if (screenNameLower !== undefined) {
+        row.screenNameLower = screenNameLower;
+      }
+      serverStore.put(row);
+    }
+    cursor.continue();
+  };
+
+  // 5. overlay：原样搬进临时 legacy_overlay，之后由 migrateLegacyData 拆分。
+  const rawOverlay = rawTx.objectStore("overlay");
+  const legacyStore = rawTx.objectStore("legacy_overlay");
+  const overlayCursorRequest = rawOverlay.openCursor();
+  overlayCursorRequest.onsuccess = () => {
+    const cursor = overlayCursorRequest.result;
+    if (!cursor) {
+      database.deleteObjectStore("overlay");
+      return;
+    }
+    legacyStore.put(cursor.value);
+    cursor.continue();
+  };
+}
+
+/** 把 v1 的 overlay 与运行期版本水位迁移到 v2 存储（原子、幂等）。 */
+export async function migrateLegacyData(
+  localListIds: ReadonlySet<string>,
+  legacyListVersions?: Record<
+    string,
+    { version: number; lastSyncAt: number; entries: number }
+  >,
+): Promise<boolean> {
+  const database = await db();
+  const tx = database.transaction(
+    [
+      "legacy_overlay",
+      "local_list_entries",
+      "pending_overrides",
+      "meta",
+    ],
+    "readwrite",
+  );
+  const legacyStore = tx.objectStore("legacy_overlay");
+  const localStore = tx.objectStore("local_list_entries");
+  const pendingStore = tx.objectStore("pending_overrides");
+  const metaStore = tx.objectStore("meta");
+  const records = await legacyStore.getAll();
+  let migrated = records.length > 0;
+
+  for (const record of records) {
+    for (const listId of record.lists) {
+      const evidence = overlayEvidence(record, listId);
+      const row: LocalListEntryRecord | PendingOverrideRecord = {
+        listId,
+        userId: record.userId,
+        addedAt: record.addedAt,
+      };
+      if (typeof record.screenName === "string" && record.screenName.length > 0) {
+        row.screenName = record.screenName;
+        row.screenNameLower = record.screenName.toLowerCase();
+      }
+      if (evidence) {
+        row.evidence = {
+          tweetId: evidence.tweetId,
+          ...(evidence.tweetUrl !== undefined
+            ? { tweetUrl: evidence.tweetUrl }
+            : {}),
+        };
+      }
+      if (localListIds.has(listId)) await localStore.put(row);
+      else await pendingStore.put(row);
+    }
+  }
+  if (records.length > 0) await legacyStore.clear();
+
+  if (legacyListVersions) {
+    for (const [listId, value] of Object.entries(legacyListVersions)) {
+      if (!listId) continue;
+      const existing = await metaStore.get(listId);
+      if (existing) continue;
+      await metaStore.put({
+        listId,
+        version: value.version,
+        lastSyncAt: value.lastSyncAt,
+        entries: value.entries,
+      });
+      migrated = true;
+    }
+  }
+
+  await tx.done;
+  return migrated;
 }
 
 /** 批量判断账号是否命中过滤库。返回的 Map 只包含命中的账号。 */
@@ -117,264 +416,527 @@ export async function matchUsers(
   const result = new Map<string, { lists: string[] }>();
   if (userIds.length === 0) return result;
   const database = await db();
-  // idb 的 getAll 不接受键数组，用并行单点读取（每批通常只有几十个 ID）。
-  const [filtered, overlay, allowed] = await Promise.all([
-    Promise.all(userIds.map((id) => database.get("filtered", id))),
-    Promise.all(userIds.map((id) => database.get("overlay", id))),
-    Promise.all(userIds.map((id) => database.get("allow", id))),
-  ]);
-  const allowedIds = new Set(
-    allowed.filter((record) => record !== undefined).map((record) => record.userId),
+  const tx = database.transaction(
+    [
+      "server_entries",
+      "local_list_entries",
+      "pending_overrides",
+      "allow",
+    ],
+    "readonly",
   );
-  for (const record of filtered) {
-    if (!record || allowedIds.has(record.userId)) continue;
-    const lists = record.lists.filter((id) => activeLists.has(id));
-    if (lists.length > 0) result.set(record.userId, { lists });
-  }
-  for (const record of overlay) {
-    if (!record || allowedIds.has(record.userId)) continue;
-    const lists = record.lists.filter((id) => activeLists.has(id));
-    if (lists.length === 0) continue;
-    const existing = result.get(record.userId);
-    if (existing) {
-      // 官方条目与本地覆盖都命中同一个账号：列表取并集，卡片上只列一次。
-      existing.lists = [...new Set([...existing.lists, ...lists])];
-    } else {
-      result.set(record.userId, { lists: [...lists] });
+  const allowStore = tx.objectStore("allow");
+  const stores = [
+    tx.objectStore("server_entries"),
+    tx.objectStore("local_list_entries"),
+    tx.objectStore("pending_overrides"),
+  ];
+  for (const userId of new Set(userIds)) {
+    if (await allowStore.get(userId)) continue;
+    const lists = new Set<string>();
+    for (const store of stores) {
+      const records = await store.index("byUser").getAll(userId);
+      for (const record of records) {
+        if (activeLists.has(record.listId)) lists.add(record.listId);
+      }
     }
+    if (lists.size > 0) result.set(userId, { lists: [...lists] });
   }
+  await tx.done;
   return result;
 }
 
-/** 应用一批差量操作。 */
-export async function applyChanges(
-  listId: string,
-  ops: readonly { op: "add" | "remove"; userId: string; screenName?: string }[],
-): Promise<void> {
-  if (ops.length === 0) return;
+/**
+ * 纯只读兜底：用 @handle 查账号是否命中。
+ *
+ * 有些帖子的 fiber 拿不到数字 ID，只拿得到屏幕名；这里按 screenNameLower 查找。
+ * 允许列表必须同时按 screenNameLower 和解析到的 userId 检查，放行账号永远不会被误隐藏。
+ */
+export async function matchByScreenNames(
+  handles: readonly string[],
+  activeLists: ReadonlySet<string>,
+): Promise<Map<string, { lists: string[]; userId?: string }>> {
+  const result = new Map<string, { lists: string[]; userId?: string }>();
+  const normalized = [
+    ...new Set(
+      handles
+        .map((handle) => handle.trim().replace(/^@+/, "").toLowerCase())
+        .filter((handle) => handle.length > 0),
+    ),
+  ];
+  if (normalized.length === 0) return result;
+
   const database = await db();
-  const tx = database.transaction("filtered", "readwrite");
-  const store = tx.objectStore("filtered");
-  for (const op of ops) {
-    const existing = await store.get(op.userId);
-    if (op.op === "add") {
-      if (existing) {
-        const screenName = existing.screenName ?? op.screenName;
-        if (
-          !existing.lists.includes(listId) || screenName !== existing.screenName
-        ) {
-          await store.put({
-            ...existing,
-            screenName,
-            lists: [...new Set([...existing.lists, listId])],
-          });
+  const tx = database.transaction(
+    [
+      "server_entries",
+      "local_list_entries",
+      "pending_overrides",
+      "allow",
+    ],
+    "readonly",
+  );
+  const allowStore = tx.objectStore("allow");
+  const allowByScreen = allowStore.index("byScreenName");
+  const stores = [
+    tx.objectStore("server_entries"),
+    tx.objectStore("local_list_entries"),
+    tx.objectStore("pending_overrides"),
+  ];
+  const allowCache = new Map<string, boolean>();
+  const isAllowedUser = async (userId: string): Promise<boolean> => {
+    const cached = allowCache.get(userId);
+    if (cached !== undefined) return cached;
+    const allowed = (await allowStore.get(userId)) !== undefined;
+    allowCache.set(userId, allowed);
+    return allowed;
+  };
+
+  for (const handle of normalized) {
+    const allowedByScreen = await allowByScreen.getAll(handle);
+    if (allowedByScreen.length > 0) continue;
+    const lists = new Set<string>();
+    let userId: string | undefined;
+    let bestWhen = -Infinity;
+    for (const store of stores) {
+      const records = await store.index("byScreenName").getAll(handle);
+      for (const record of records) {
+        if (await isAllowedUser(record.userId)) continue;
+        if (!activeLists.has(record.listId)) continue;
+        lists.add(record.listId);
+        const when = "at" in record ? record.at : record.addedAt;
+        if (when > bestWhen) {
+          bestWhen = when;
+          userId = record.userId;
         }
-      } else {
-        await store.put({
-          userId: op.userId,
-          screenName: op.screenName,
-          lists: [listId],
-          at: Date.now(),
-        });
       }
-    } else if (existing) {
-      const lists = existing.lists.filter((id) => id !== listId);
-      if (lists.length > 0) await store.put({ ...existing, lists });
-      else await store.delete(op.userId);
     }
+    if (lists.size > 0) {
+      result.set(handle, {
+        lists: [...lists],
+        ...(userId !== undefined ? { userId } : {}),
+      });
+    }
+  }
+  await tx.done;
+  return result;
+}
+
+/** 应用一批差量操作，并在同一个事务里更新列表的版本水位。 */
+export async function applyChangesWithMeta(
+  listId: string,
+  ops: readonly {
+    op: "add" | "remove";
+    userId: string;
+    screenName?: string;
+    at?: number;
+  }[],
+  nextVersion: number,
+  now = Date.now(),
+): Promise<ListSyncMeta> {
+  const database = await db();
+  const tx = database.transaction(
+    ["server_entries", "meta"],
+    "readwrite",
+  );
+  const entries = tx.objectStore("server_entries");
+  const metaStore = tx.objectStore("meta");
+  for (const op of ops) {
+    const key: [string, string] = [listId, op.userId];
+    if (op.op === "add") {
+      const existing = await entries.get(key);
+      const screenName = op.screenName ?? existing?.screenName;
+      const record: ServerEntryRecord = {
+        listId,
+        userId: op.userId,
+        at: op.at ?? now,
+      };
+      if (screenName !== undefined) {
+        record.screenName = screenName;
+        record.screenNameLower = screenName.toLowerCase();
+      }
+      await entries.put(record);
+    } else if (op.op === "remove") {
+      await entries.delete(key);
+    }
+  }
+  const entriesCount = await entries.index("byList").count(listId);
+  const meta: ListSyncMeta = {
+    listId,
+    version: nextVersion,
+    lastSyncAt: now,
+    entries: entriesCount,
+  };
+  await metaStore.put(meta);
+  await tx.done;
+  return meta;
+}
+
+let genSeq = 0;
+let lastGen = 0;
+
+export async function beginListSnapshot(listId: string): Promise<number> {
+  void listId;
+  const base = Date.now() * 1000 + (++genSeq % 1000);
+  const gen = base > lastGen ? base : lastGen + 1;
+  lastGen = gen;
+  return gen;
+}
+
+export async function writeSnapshotChunk(
+  listId: string,
+  syncGen: number,
+  records: readonly { userId: string; screenName?: string; at: number }[],
+): Promise<void> {
+  if (records.length === 0) return;
+  const database = await db();
+  const tx = database.transaction("server_entries", "readwrite");
+  const store = tx.objectStore("server_entries");
+  for (const item of records) {
+    const existing = await store.get([listId, item.userId]);
+    const screenName = item.screenName ?? existing?.screenName;
+    const addedInGen = !existing || existing.addedInGen === syncGen
+      ? syncGen
+      : undefined;
+    const record: ServerEntryRecord = {
+      listId,
+      userId: item.userId,
+      at: item.at,
+      gen: syncGen,
+    };
+    if (screenName !== undefined) {
+      record.screenName = screenName;
+      record.screenNameLower = screenName.toLowerCase();
+    }
+    if (addedInGen !== undefined) {
+      record.addedInGen = addedInGen;
+    }
+    await store.put(record);
   }
   await tx.done;
 }
 
-/** 用全量快照替换某个列表的条目（差量已被压缩时走这条路）。 */
-export async function replaceListSnapshot(
-  listId: string,
-  userIds: readonly string[],
-): Promise<void> {
-  const database = await db();
-  const incoming = new Set(userIds);
+const SNAPSHOT_CHUNK = 1500;
 
-  // 先按列表索引找出该列表现有条目，做差集后再写入。
-  const tx = database.transaction("filtered", "readwrite");
-  const store = tx.objectStore("filtered");
-  const index = store.index("byList");
-  for await (const cursor of index.iterate(listId)) {
-    const record = cursor.value;
-    if (!incoming.has(record.userId)) {
-      const lists = record.lists.filter((id) => id !== listId);
-      if (lists.length > 0) await store.put({ ...record, lists });
-      else await store.delete(record.userId);
+async function deleteInChunks(
+  listId: string,
+  predicate: (record: ServerEntryRecord) => boolean,
+): Promise<void> {
+  let lastUserId: string | null = null;
+  const database = await db();
+  for (;;) {
+    const tx = database.transaction("server_entries", "readwrite");
+    const store = tx.objectStore("server_entries");
+    const lower: [string, string] | [string] = lastUserId === null
+      ? [listId]
+      : [listId, lastUserId];
+    const range = IDBKeyRange.bound(
+      lower,
+      [listId, []],
+      lastUserId !== null,
+      false,
+    );
+    let cursor = await store.openCursor(range);
+    let scanned = 0;
+    let lastSeen: string | null = null;
+    while (cursor && scanned < SNAPSHOT_CHUNK) {
+      scanned++;
+      lastSeen = cursor.value.userId;
+      if (predicate(cursor.value)) await cursor.delete();
+      cursor = await cursor.continue();
     }
+    await tx.done;
+    if (!cursor) break;
+    if (lastSeen === null) break;
+    lastUserId = lastSeen;
   }
-  const writeStore = store;
-  const now = Date.now();
-  for (const userId of incoming) {
-    const existing = await writeStore.get(userId);
-    if (existing) {
-      if (!existing.lists.includes(listId)) {
-        await writeStore.put({
-          ...existing,
-          lists: [...new Set([...existing.lists, listId])],
-        });
-      }
-    } else {
-      await writeStore.put({ userId, lists: [listId], at: now });
-    }
-  }
+}
+
+export async function commitListSnapshot(
+  listId: string,
+  syncGen: number,
+  version: number,
+  now = Date.now(),
+): Promise<ListSyncMeta> {
+  await deleteInChunks(listId, (record) => record.gen !== syncGen);
+
+  const database = await db();
+  const tx = database.transaction(
+    ["server_entries", "meta"],
+    "readwrite",
+  );
+  const entries = tx.objectStore("server_entries");
+  const entriesCount = await entries.index("byList").count(listId);
+  const meta: ListSyncMeta = {
+    listId,
+    version,
+    lastSyncAt: now,
+    entries: entriesCount,
+    syncGen,
+  };
+  await tx.objectStore("meta").put(meta);
   await tx.done;
+  return meta;
+}
+
+export async function abortListSnapshot(
+  listId: string,
+  syncGen: number,
+): Promise<void> {
+  await deleteInChunks(listId, (record) => record.addedInGen === syncGen);
+}
+
+export async function getListMeta(
+  listId: string,
+): Promise<ListSyncMeta | undefined> {
+  return await (await db()).get("meta", listId);
+}
+
+export async function listAllMeta(): Promise<ListSyncMeta[]> {
+  return await (await db()).getAll("meta");
+}
+
+export async function clearAllMeta(): Promise<void> {
+  await (await db()).clear("meta");
 }
 
 export async function countListEntries(listId: string): Promise<number> {
-  return await (await db()).countFromIndex("filtered", "byList", listId);
+  return await (await db()).countFromIndex(
+    "server_entries",
+    "byList",
+    listId,
+  );
 }
 
-export async function countFiltered(): Promise<number> {
-  return await (await db()).count("filtered");
-}
-
-export async function countOverlay(): Promise<number> {
-  return await (await db()).count("overlay");
-}
-
-/**
- * 删掉某个列表在本地覆盖里的全部条目（删除本地列表时用）。
- *
- * 条目纪录按账号存、里面是列表集合：先摘掉这个列表，集合空了才连记录一起删。
- */
-export async function removeOverlayList(listId: string): Promise<number> {
+export async function countSubscribedEntries(
+  subscribedIds: readonly string[],
+): Promise<number> {
+  const ids = [...new Set(subscribedIds)];
+  if (ids.length === 0) return 0;
   const database = await db();
-  const tx = database.transaction("overlay", "readwrite");
-  const store = tx.objectStore("overlay");
+  const tx = database.transaction("server_entries", "readonly");
+  const index = tx.objectStore("server_entries").index("byList");
+  let total = 0;
+  for (const id of ids) total += await index.count(id);
+  await tx.done;
+  return total;
+}
+
+function makeEntryRecord(
+  entry: LocalListEntryRecord | PendingOverrideRecord,
+  existing: LocalListEntryRecord | PendingOverrideRecord | undefined,
+  now: number,
+): LocalListEntryRecord | PendingOverrideRecord {
+  const screenName = entry.screenName ?? existing?.screenName;
+  const addedAt = typeof entry.addedAt === "number"
+    ? entry.addedAt
+    : existing?.addedAt ?? now;
+  const evidence = entry.evidence ?? existing?.evidence;
+  const record: LocalListEntryRecord | PendingOverrideRecord = {
+    listId: entry.listId,
+    userId: entry.userId,
+    addedAt,
+  };
+  if (screenName !== undefined) {
+    record.screenName = screenName;
+    record.screenNameLower = screenName.toLowerCase();
+  }
+  if (evidence !== undefined) record.evidence = evidence;
+  return record;
+}
+
+export async function addLocalListEntries(
+  entries: readonly LocalListEntryRecord[],
+): Promise<void> {
+  if (entries.length === 0) return;
+  const database = await db();
+  const tx = database.transaction(
+    ["local_list_entries", "allow"],
+    "readwrite",
+  );
+  const store = tx.objectStore("local_list_entries");
+  const allowStore = tx.objectStore("allow");
+  const now = Date.now();
+  for (const entry of entries) {
+    const key: [string, string] = [entry.listId, entry.userId];
+    const existing = await store.get(key);
+    await store.put(makeEntryRecord(entry, existing, now));
+    // 明确举报 / 加入本地列表优先于之前的「不再隐藏」。
+    await allowStore.delete(entry.userId);
+  }
+  await tx.done;
+}
+
+export async function listLocalListEntries(
+  listId?: string,
+): Promise<LocalListEntryRecord[]> {
+  const database = await db();
+  if (listId !== undefined) {
+    return await database.getAllFromIndex(
+      "local_list_entries",
+      "byList",
+      listId,
+    );
+  }
+  return await database.getAll("local_list_entries");
+}
+
+export async function countLocalListEntriesByList(): Promise<
+  Map<string, number>
+> {
+  const database = await db();
+  const counts = new Map<string, number>();
+  for (const record of await database.getAll("local_list_entries")) {
+    counts.set(record.listId, (counts.get(record.listId) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export async function removeLocalListEntry(
+  listId: string,
+  userId: string,
+): Promise<void> {
+  await (await db()).delete("local_list_entries", [listId, userId]);
+}
+
+export async function removeLocalListAllEntries(
+  listId: string,
+): Promise<number> {
+  const database = await db();
+  const tx = database.transaction("local_list_entries", "readwrite");
+  const store = tx.objectStore("local_list_entries");
   let removed = 0;
-  for (const record of await store.getAll()) {
-    if (!record.lists.includes(listId)) continue;
-    const rest = record.lists.filter((id) => id !== listId);
-    if (rest.length === 0) await store.delete(record.userId);
-    else await store.put(withOverlayLists(record, rest));
+  for await (const cursor of store.index("byList").iterate(listId)) {
+    await cursor.delete();
     removed++;
   }
   await tx.done;
   return removed;
 }
 
-/** 某个列表在本地覆盖里的全部条目（采纳时逐条提交上线）。 */
-export async function overlayForList(listId: string): Promise<OverlayRecord[]> {
+export async function moveLocalListToPending(
+  listId: string,
+): Promise<LocalListEntryRecord[]> {
   const database = await db();
-  const out: OverlayRecord[] = [];
-  for (const record of await database.getAll("overlay")) {
-    if (record.lists.includes(listId)) out.push(record);
-  }
-  return out;
-}
-
-/** 本地覆盖里每个列表各有多少账号（自建列表的条目数就是这么来的）。 */
-export async function overlayCounts(): Promise<Map<string, number>> {
-  const database = await db();
-  const counts = new Map<string, number>();
-  for (const record of await database.getAll("overlay")) {
-    for (const listId of record.lists) {
-      counts.set(listId, (counts.get(listId) ?? 0) + 1);
+  const tx = database.transaction(
+    ["local_list_entries", "pending_overrides"],
+    "readwrite",
+  );
+  const localStore = tx.objectStore("local_list_entries");
+  const pendingStore = tx.objectStore("pending_overrides");
+  const entries = await localStore.index("byList").getAll(listId);
+  const moved: LocalListEntryRecord[] = [];
+  for (const entry of entries) {
+    const key: [string, string] = [entry.listId, entry.userId];
+    const existing = await pendingStore.get(key);
+    const record: PendingOverrideRecord = {
+      listId: entry.listId,
+      userId: entry.userId,
+      addedAt: existing?.addedAt ?? entry.addedAt,
+    };
+    const screenName = entry.screenName ?? existing?.screenName;
+    if (screenName !== undefined) {
+      record.screenName = screenName;
+      record.screenNameLower = screenName.toLowerCase();
     }
+    const evidence = entry.evidence ?? existing?.evidence;
+    if (evidence !== undefined) record.evidence = evidence;
+    await pendingStore.put(record);
+    await localStore.delete(key);
+    moved.push(entry);
   }
-  return counts;
+  await tx.done;
+  return moved;
 }
 
-export async function addOverlay(record: OverlayRecord): Promise<void> {
+export async function addPendingOverrides(
+  entries: readonly PendingOverrideRecord[],
+): Promise<void> {
+  if (entries.length === 0) return;
   const database = await db();
-  const tx = database.transaction("overlay", "readwrite");
-  const store = tx.objectStore("overlay");
-  const existing = await store.get(record.userId);
-  await store.put(mergeOverlay(existing, {
-    ...record,
-    screenName: record.screenName ?? existing?.screenName,
-    addedAt: existing?.addedAt ?? record.addedAt,
-  }));
+  const tx = database.transaction(
+    ["pending_overrides", "allow"],
+    "readwrite",
+  );
+  const store = tx.objectStore("pending_overrides");
+  const allowStore = tx.objectStore("allow");
+  const now = Date.now();
+  for (const entry of entries) {
+    const key: [string, string] = [entry.listId, entry.userId];
+    const existing = await store.get(key);
+    await store.put(makeEntryRecord(entry, existing, now));
+    await allowStore.delete(entry.userId);
+  }
   await tx.done;
 }
 
-export async function removeOverlay(userId: string): Promise<void> {
-  await (await db()).delete("overlay", userId);
+export async function listPendingOverrides(): Promise<PendingOverrideRecord[]> {
+  return await (await db()).getAll("pending_overrides");
 }
 
-/**
- * 从某个账号的本地覆盖里摘掉一个列表（在列表的条目视图里移除时用）。
- *
- * 与 `removeOverlayList` 是一对：那个按列表删全部账号，这个按账号删一个列表。
- */
-export async function removeOverlayFromList(
-  userId: string,
+export async function countPendingOverrides(): Promise<number> {
+  return await (await db()).count("pending_overrides");
+}
+
+export async function removePendingOverride(
   listId: string,
+  userId: string,
+): Promise<void> {
+  await (await db()).delete("pending_overrides", [listId, userId]);
+}
+
+export async function removePendingOverridesForUser(
+  userId: string,
 ): Promise<void> {
   const database = await db();
-  const tx = database.transaction("overlay", "readwrite");
-  const store = tx.objectStore("overlay");
-  const record = await store.get(userId);
-  if (record) {
-    const lists = record.lists.filter((id) => id !== listId);
-    if (lists.length === 0) await store.delete(userId);
-    else await store.put(withOverlayLists(record, lists));
-  }
+  const tx = database.transaction("pending_overrides", "readwrite");
+  const store = tx.objectStore("pending_overrides");
+  const keys = await store.index("byUser").getAllKeys(userId);
+  for (const key of keys) await store.delete(key);
   await tx.done;
 }
 
-export async function listOverlay(): Promise<OverlayRecord[]> {
-  return await (await db()).getAll("overlay");
-}
-
-/**
- * 同步之后：在线条目已经接管走的那些覆盖条目退场。
- *
- * 判定本身是纯函数（`overlay.ts` 的 `takeOverCoveredOverlay`），这里只做 IndexedDB 的读写。
- * 返回整条记录被删掉的个数（只缩短 `lists` 的不算）。
- */
-export async function pruneOverlayCoveredByOnline(): Promise<number> {
+export async function prunePendingCoveredByOnline(
+  subscribedListIds: ReadonlySet<string>,
+): Promise<number> {
   const database = await db();
-  const tx = database.transaction(["overlay", "filtered"], "readwrite");
-  const overlay = tx.objectStore("overlay");
-  const records = await overlay.getAll();
-  const filtered = await Promise.all(
-    records.map((record) => tx.objectStore("filtered").get(record.userId)),
+  const tx = database.transaction(
+    ["pending_overrides", "server_entries"],
+    "readwrite",
   );
-  const online = new Map<string, string[]>();
-  for (const entry of filtered) {
-    if (entry) online.set(entry.userId, [...entry.lists]);
-  }
-  const kept = new Map(
-    takeOverCoveredOverlay(records, online).map((record) => [
-      record.userId,
-      record,
-    ]),
-  );
+  const pendingStore = tx.objectStore("pending_overrides");
+  const serverStore = tx.objectStore("server_entries");
+  const records = await pendingStore.getAll();
   let removed = 0;
   for (const record of records) {
-    const next = kept.get(record.userId);
-    if (!next) {
-      await overlay.delete(record.userId);
-      removed++;
-    } else if (next.lists.length !== record.lists.length) {
-      await overlay.put(next);
-    }
+    if (!subscribedListIds.has(record.listId)) continue;
+    const online = await serverStore.get([record.listId, record.userId]);
+    if (!online) continue;
+    await pendingStore.delete([record.listId, record.userId]);
+    removed++;
   }
   await tx.done;
   return removed;
 }
 
-/**
- * 用户选择「不再隐藏」：加入允许列表，匹配时跳过。
- *
- * 记下 screenName：列表页要显示成 @handle。早期只存 userId，界面上只能摆一串数字，
- * 用户根本认不出是谁；下面 `listAllowed` 会为这类历史记录从本地库里补回名字。
- */
 export async function allowUser(
   userId: string,
   screenName?: string,
 ): Promise<void> {
-  const existing = await (await db()).get("allow", userId);
-  await (await db()).put("allow", {
-    userId,
-    screenName: screenName ?? existing?.screenName,
-    at: Date.now(),
-  });
+  const database = await db();
+  const tx = database.transaction("allow", "readwrite");
+  const store = tx.objectStore("allow");
+  const existing = await store.get(userId);
+  const resolved = screenName !== undefined && screenName.length > 0
+    ? screenName
+    : existing?.screenName;
+  const record: AllowRecord = { userId, at: Date.now() };
+  if (resolved !== undefined && resolved.length > 0) {
+    record.screenName = resolved;
+    record.screenNameLower = resolved.toLowerCase();
+  }
+  await store.put(record);
+  await tx.done;
 }
 
 export async function disallowUser(userId: string): Promise<void> {
@@ -383,127 +945,256 @@ export async function disallowUser(userId: string): Promise<void> {
 
 export async function listAllowed(): Promise<AllowRecord[]> {
   const database = await db();
-  const records = await database.getAll("allow");
+  const tx = database.transaction(
+    [
+      "allow",
+      "server_entries",
+      "local_list_entries",
+      "pending_overrides",
+    ],
+    "readwrite",
+  );
+  const allowStore = tx.objectStore("allow");
+  const sources = [
+    tx.objectStore("server_entries"),
+    tx.objectStore("local_list_entries"),
+    tx.objectStore("pending_overrides"),
+  ];
+  const records = await allowStore.getAll();
   const out: AllowRecord[] = [];
   for (const record of records) {
     let screenName = record.screenName;
     if (!screenName) {
-      // 历史记录里没有名字：这个账号当初一定命中过过滤库（filtered）或本地覆盖（overlay），
-      // 从那儿把 @handle 找回来，顺便写回，避免每次都要查。
-      const source = await database.get("filtered", record.userId) ??
-        await database.get("overlay", record.userId);
-      if (source?.screenName) {
-        screenName = source.screenName;
-        await database.put("allow", { ...record, screenName });
+      for (const source of sources) {
+        const candidates = await source.index("byUser").getAll(record.userId);
+        const found = candidates.find((item) =>
+          typeof item.screenName === "string" && item.screenName.length > 0
+        );
+        if (found?.screenName) {
+          screenName = found.screenName;
+          break;
+        }
       }
     }
-    out.push({ userId: record.userId, screenName, at: record.at });
+    const next: AllowRecord = { userId: record.userId, at: record.at };
+    if (screenName !== undefined && screenName.length > 0) {
+      next.screenName = screenName;
+      next.screenNameLower = screenName.toLowerCase();
+    }
+    if (next.screenName !== record.screenName ||
+      next.screenNameLower !== record.screenNameLower) {
+      await allowStore.put(next);
+    }
+    out.push(next);
   }
+  await tx.done;
   return out.sort((a, b) => b.at - a.at);
 }
 
-export async function enqueueReport(record: OutboxRecord): Promise<number> {
-  return await (await db()).add("outbox", record);
+export async function enqueueReport(
+  record: Omit<OutboxRecord, "id">,
+): Promise<{ id: number; deduplicated: boolean }> {
+  const database = await db();
+  const tx = database.transaction("outbox", "readwrite");
+  const store = tx.objectStore("outbox");
+  const triple: [string, string, string] = [
+    record.userId,
+    record.tweetId,
+    record.listId,
+  ];
+  const existing = await store.index("byTriple").get(triple);
+  if (existing && typeof existing.id === "number") {
+    await tx.done;
+    return { id: existing.id, deduplicated: true };
+  }
+  const value: Omit<OutboxRecord, "id"> = {
+    listId: record.listId,
+    userId: record.userId,
+    tweetId: record.tweetId,
+    createdAt: record.createdAt,
+    attempts: record.attempts,
+  };
+  if (record.screenName !== undefined) value.screenName = record.screenName;
+  if (record.tweetUrl !== undefined) value.tweetUrl = record.tweetUrl;
+  if (record.lastError !== undefined) value.lastError = record.lastError;
+  const id = await store.add(value);
+  await tx.done;
+  return { id, deduplicated: false };
 }
 
 export async function listReportQueue(): Promise<OutboxRecord[]> {
   return await (await db()).getAllFromIndex("outbox", "byCreated");
 }
 
+export async function countReportQueue(): Promise<number> {
+  return await (await db()).count("outbox");
+}
+
 export async function deleteReport(id: number): Promise<void> {
   await (await db()).delete("outbox", id);
 }
 
+function sanitizeOutbox(record: Omit<OutboxRecord, "id">): Omit<OutboxRecord, "id"> {
+  const value: Omit<OutboxRecord, "id"> = {
+    listId: record.listId,
+    userId: record.userId,
+    tweetId: record.tweetId,
+    createdAt: record.createdAt,
+    attempts: record.attempts,
+  };
+  if (record.screenName !== undefined) value.screenName = record.screenName;
+  if (record.tweetUrl !== undefined) value.tweetUrl = record.tweetUrl;
+  if (record.lastError !== undefined) value.lastError = record.lastError;
+  return value;
+}
+
 export async function updateReport(record: OutboxRecord): Promise<void> {
-  await (await db()).put("outbox", record);
+  if (record.id === undefined) {
+    throw new Error("Outbox record is missing id");
+  }
+  const value: OutboxRecord = { ...sanitizeOutbox(record), id: record.id };
+  await (await db()).put("outbox", value);
 }
 
-export interface ExportBundle {
-  version: 1;
-  exportedAt: number;
-  config: unknown;
-  accountKey: string | null;
-  filtered: FilteredRecord[];
-  overlay: OverlayRecord[];
-  allow: AllowRecord[];
-  outbox: OutboxRecord[];
+export async function clearReportQueue(): Promise<void> {
+  await (await db()).clear("outbox");
 }
 
-export async function exportAll(): Promise<
-  Omit<ExportBundle, "config" | "accountKey">
-> {
+export async function exportUserData(): Promise<ExportDataV2> {
   const database = await db();
-  const tx = database.transaction(["filtered", "overlay", "allow", "outbox"]);
-  const result = {
-    version: 1 as const,
+  const tx = database.transaction(
+    ["local_list_entries", "pending_overrides", "allow", "outbox"],
+    "readonly",
+  );
+  const data: ExportDataV2 = {
+    version: 2,
     exportedAt: Date.now(),
-    filtered: await tx.objectStore("filtered").getAll(),
-    overlay: await tx.objectStore("overlay").getAll(),
+    localEntries: await tx.objectStore("local_list_entries").getAll(),
+    pendingOverrides: await tx.objectStore("pending_overrides").getAll(),
     allow: await tx.objectStore("allow").getAll(),
     outbox: await tx.objectStore("outbox").getAll(),
   };
   await tx.done;
-  return result;
+  return data;
 }
 
-export async function importAll(
-  bundle: Omit<ExportBundle, "config" | "accountKey">,
-): Promise<void> {
+function mergeEntry<T extends LocalListEntryRecord | PendingOverrideRecord>(
+  existing: T | undefined,
+  incoming: T,
+): T {
+  const screenName = existing?.screenName && existing.screenName.length > 0
+    ? existing.screenName
+    : incoming.screenName;
+  const addedAt = existing?.addedAt ?? incoming.addedAt;
+  const evidence = existing?.evidence ?? incoming.evidence;
+  const record: LocalListEntryRecord | PendingOverrideRecord = {
+    listId: existing?.listId ?? incoming.listId,
+    userId: existing?.userId ?? incoming.userId,
+    addedAt,
+  };
+  if (screenName !== undefined && screenName.length > 0) {
+    record.screenName = screenName;
+    record.screenNameLower = screenName.toLowerCase();
+  }
+  if (evidence !== undefined) record.evidence = evidence;
+  return record as T;
+}
+
+export async function importUserData(bundle: ExportDataV2): Promise<void> {
   const database = await db();
   const tx = database.transaction(
-    ["filtered", "overlay", "allow", "outbox"],
+    [
+      "local_list_entries",
+      "pending_overrides",
+      "allow",
+      "outbox",
+      "meta",
+    ],
     "readwrite",
   );
   try {
-    for (const record of bundle.filtered) {
-      const store = tx.objectStore("filtered");
-      const existing = await store.get(record.userId);
-      await store.put({
-        ...record,
-        ...existing,
-        lists: [...new Set([...record.lists, ...(existing?.lists ?? [])])],
-      });
+    const localStore = tx.objectStore("local_list_entries");
+    for (const entry of bundle.localEntries) {
+      const key: [string, string] = [entry.listId, entry.userId];
+      const existing = await localStore.get(key);
+      await localStore.put(mergeEntry(existing, entry));
     }
-    for (const record of bundle.overlay) {
-      const store = tx.objectStore("overlay");
-      const existing = await store.get(record.userId);
-      // 同一成员关系的冲突保留本机选择；新列表的成员关系取并集。
-      await store.put(existing ? mergeOverlay(record, existing) : mergeOverlay(undefined, record));
+
+    const pendingStore = tx.objectStore("pending_overrides");
+    for (const entry of bundle.pendingOverrides) {
+      const key: [string, string] = [entry.listId, entry.userId];
+      const existing = await pendingStore.get(key);
+      await pendingStore.put(mergeEntry(existing, entry));
     }
-    for (const record of bundle.allow) {
-      const store = tx.objectStore("allow");
-      if (!await store.get(record.userId)) await store.put(record);
+
+    const allowStore = tx.objectStore("allow");
+    for (const incoming of bundle.allow) {
+      const existing = await allowStore.get(incoming.userId);
+      const screenName = existing?.screenName && existing.screenName.length > 0
+        ? existing.screenName
+        : incoming.screenName;
+      const record: AllowRecord = {
+        userId: incoming.userId,
+        at: existing?.at ?? incoming.at,
+      };
+      if (screenName !== undefined && screenName.length > 0) {
+        record.screenName = screenName;
+        record.screenNameLower = screenName.toLowerCase();
+      }
+      await allowStore.put(record);
     }
-    const outbox = tx.objectStore("outbox");
-    const identity = (record: OutboxRecord) =>
-      JSON.stringify([record.userId, record.tweetId, record.listId]);
-    const known = new Set((await outbox.getAll()).map(identity));
-    for (const record of bundle.outbox) {
-      if (known.has(identity(record))) continue;
-      const { id: _id, ...rest } = record;
-      await outbox.add(rest);
-      known.add(identity(record));
+
+    const outboxStore = tx.objectStore("outbox");
+    const byTriple = outboxStore.index("byTriple");
+    for (const incoming of bundle.outbox) {
+      const triple: [string, string, string] = [
+        incoming.userId,
+        incoming.tweetId,
+        incoming.listId,
+      ];
+      if (await byTriple.get(triple)) continue;
+      await outboxStore.add(sanitizeOutbox(incoming));
     }
+
+    await tx.objectStore("meta").clear();
     await tx.done;
   } catch (error) {
-    // JS 校验/迭代异常不会自动 abort；数据库错误也必须消费 done 的拒绝。
     try {
       tx.abort();
-    } catch { /* 已经中止或结束。 */ }
+    } catch {
+      // 已经中止或结束。
+    }
     await tx.done.catch(() => {});
     throw error;
   }
 }
 
-/** 清空所有本地数据（用于「重置扩展」）。 */
-export async function clearAll(): Promise<void> {
+export async function clearAllData(): Promise<void> {
   const database = await db();
   const tx = database.transaction(
-    ["filtered", "overlay", "allow", "outbox"],
+    [
+      "server_entries",
+      "local_list_entries",
+      "pending_overrides",
+      "allow",
+      "outbox",
+      "meta",
+      "legacy_overlay",
+    ],
     "readwrite",
   );
-  for (const storeName of ["filtered", "overlay", "allow", "outbox"] as const) {
-    await tx.objectStore(storeName).clear();
+  for (
+    const name of [
+      "server_entries",
+      "local_list_entries",
+      "pending_overrides",
+      "allow",
+      "outbox",
+      "meta",
+      "legacy_overlay",
+    ] as const
+  ) {
+    await tx.objectStore(name).clear();
   }
   await tx.done;
 }

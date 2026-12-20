@@ -1,0 +1,160 @@
+import "fake-indexeddb/auto";
+
+interface StorageGetKeys {
+  (key: string): Promise<Record<string, unknown>>;
+  (keys: string[] | Record<string, unknown> | null | undefined): Promise<
+    Record<string, unknown>
+  >;
+}
+
+interface PermissionCall {
+  type: "request" | "remove" | "contains";
+  origins: string[];
+}
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+
+const storageData = new Map<string, unknown>();
+const alarms = new Map<string, { name: string; [key: string]: unknown }>();
+const grantedOrigins = new Set<string>();
+const permissionCalls: PermissionCall[] = [];
+let uiLanguage = "en-US";
+let permissionResult = true;
+let permissionContainsResult = true;
+
+const storageLocal = {
+  get: (async (keys?: string | string[] | Record<string, unknown> | null) => {
+    const out: Record<string, unknown> = {};
+    if (keys === null || keys === undefined) {
+      for (const [key, value] of storageData) out[key] = clone(value);
+      return out;
+    }
+    if (typeof keys === "string") {
+      if (storageData.has(keys)) out[keys] = clone(storageData.get(keys));
+      return out;
+    }
+    if (Array.isArray(keys)) {
+      for (const key of keys) {
+        if (storageData.has(key)) out[key] = clone(storageData.get(key));
+      }
+      return out;
+    }
+    for (const [key, fallback] of Object.entries(keys)) {
+      out[key] = storageData.has(key)
+        ? clone(storageData.get(key))
+        : clone(fallback);
+    }
+    return out;
+  }) as StorageGetKeys,
+  async set(items: Record<string, unknown>): Promise<void> {
+    for (const [key, value] of Object.entries(items)) {
+      storageData.set(key, clone(value));
+    }
+  },
+  async remove(keys: string | string[]): Promise<void> {
+    for (const key of Array.isArray(keys) ? keys : [keys]) storageData.delete(key);
+  },
+  async clear(): Promise<void> {
+    storageData.clear();
+  },
+};
+
+export const browser = {
+  storage: { local: storageLocal },
+  i18n: {
+    getUILanguage: () => uiLanguage,
+  },
+  permissions: {
+    async contains({ origins }: { origins: string[] }): Promise<boolean> {
+      permissionCalls.push({ type: "contains", origins: [...origins] });
+      if (!permissionContainsResult) return false;
+      return origins.every((origin) => grantedOrigins.has(origin));
+    },
+    async request({ origins }: { origins: string[] }): Promise<boolean> {
+      permissionCalls.push({ type: "request", origins: [...origins] });
+      if (!permissionResult) return false;
+      for (const origin of origins) grantedOrigins.add(origin);
+      return true;
+    },
+    async remove({ origins }: { origins: string[] }): Promise<boolean> {
+      permissionCalls.push({ type: "remove", origins: [...origins] });
+      for (const origin of origins) grantedOrigins.delete(origin);
+      return true;
+    },
+  },
+  alarms: {
+    async create(name: string, info?: { [key: string]: unknown }): Promise<void> {
+      alarms.set(name, { name, ...(info ?? {}) });
+    },
+    async get(name: string) {
+      return alarms.get(name);
+    },
+    async clear(name: string): Promise<boolean> {
+      return alarms.delete(name);
+    },
+    onAlarm: { addListener: (_listener: unknown) => {} },
+  },
+  runtime: {
+    onMessage: { addListener: (_listener: unknown) => {} },
+    onInstalled: { addListener: (_listener: unknown) => {} },
+    onStartup: { addListener: (_listener: unknown) => {} },
+  },
+  tabs: {
+    async query(): Promise<unknown[]> {
+      return [];
+    },
+    async sendMessage(): Promise<undefined> {
+      return undefined;
+    },
+    async create(): Promise<unknown> {
+      return {};
+    },
+  },
+};
+
+export function resetBrowserMock(): void {
+  storageData.clear();
+  alarms.clear();
+  grantedOrigins.clear();
+  permissionCalls.length = 0;
+  uiLanguage = "en-US";
+  permissionResult = true;
+  permissionContainsResult = true;
+}
+
+export function setMockUiLanguage(language: string): void {
+  uiLanguage = language;
+}
+
+export function getStored(key: string): unknown {
+  return storageData.has(key) ? clone(storageData.get(key)) : undefined;
+}
+
+export function setStored(key: string, value: unknown): void {
+  storageData.set(key, clone(value));
+}
+
+export function setPermissionResult(value: boolean): void {
+  permissionResult = value;
+}
+
+export function setPermissionContainsResult(value: boolean): void {
+  permissionContainsResult = value;
+}
+
+export function getPermissionCalls(): PermissionCall[] {
+  return permissionCalls.map((call) => ({
+    type: call.type,
+    origins: [...call.origins],
+  }));
+}
+
+export function grantOrigins(origins: readonly string[]): void {
+  for (const origin of origins) grantedOrigins.add(origin);
+}
+
+export function getGrantedOrigins(): string[] {
+  return [...grantedOrigins];
+}

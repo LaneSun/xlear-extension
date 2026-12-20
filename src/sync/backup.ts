@@ -1,16 +1,28 @@
-/** 备份是不可信输入；完整解析成功后才允许改动任何存储。兼容旧版缺少的配置字段。 */
+/** 备份是不可信输入；完整解析成功后才允许改动任何存储。兼容 v1 与 v2 备份。 */
 import { t } from "../i18n.ts";
-import type { ExtensionConfig, LocalList } from "../core/settings.ts";
+import type {
+  ExtensionConfig,
+  LocaleSetting,
+  LocalList,
+} from "../core/settings.ts";
+import { ONLINE_SUBMISSION_DEFAULT } from "../core/submission.ts";
+import {
+  normalizeReasonHistory,
+  type ReasonHistory,
+} from "../core/reason-history.ts";
 import type {
   AllowRecord,
-  ExportBundle,
-  FilteredRecord,
+  ExportDataV2,
+  LocalListEntryRecord,
   OutboxRecord,
-  OverlayRecord,
+  PendingOverrideRecord,
 } from "../core/storage.ts";
-import type { OverlayEvidence } from "../core/overlay.ts";
+import {
+  type OverlayEvidence,
+  overlayEvidence,
+} from "../core/overlay.ts";
 
-export interface BackupEnvelope {
+export interface BackupEnvelopeV1 {
   version: 1;
   encrypted: boolean;
   exportedAt: number;
@@ -19,52 +31,127 @@ export interface BackupEnvelope {
   data: string;
 }
 
-export interface BackupPayload {
-  version: 1;
+export interface BackupEnvelopeV2 {
+  version: 2;
+  encrypted: boolean;
   exportedAt: number;
-  config:
-    & Pick<ExtensionConfig, "subscriptions" | "enabled">
-    & Partial<Pick<ExtensionConfig, "localLists" | "onlineSubmission" | "locale">>;
+  kdf?: { name: "PBKDF2"; hash: "SHA-256"; iterations: number };
+  cipher?: "AES-256-GCM";
+  salt?: string;
+  iv?: string;
+  data: string;
+}
+
+export type BackupEnvelope = BackupEnvelopeV1 | BackupEnvelopeV2;
+
+export interface BackupPayloadV2 {
+  version: 2;
+  exportedAt: number;
+  config: Pick<
+    ExtensionConfig,
+    "subscriptions" | "enabled" | "localLists" | "onlineSubmission" | "locale"
+  >;
   accountKey: string | null;
-  data: Omit<ExportBundle, "config" | "accountKey">;
+  reasonHistory?: ReasonHistory;
+  data: ExportDataV2;
 }
 
 function invalid(): never {
   throw new Error(t("options.transfer.invalid"));
 }
+
 function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return invalid();
+  }
   return value as Record<string, unknown>;
 }
+
 function string(value: unknown): string {
   return typeof value === "string" && value.length > 0 ? value : invalid();
 }
+
 function optionalString(value: unknown): string | undefined {
   return value === undefined ? undefined : string(value);
 }
-function number(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : invalid();
+
+function optionalScreenName(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") return invalid();
+  return value.length > 0 ? value : undefined;
 }
+
+function number(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : invalid();
+}
+
 function boolean(value: unknown): boolean {
   return typeof value === "boolean" ? value : invalid();
 }
+
 function array<T>(value: unknown, parse: (item: unknown) => T): T[] {
   if (!Array.isArray(value)) return invalid();
   return value.map(parse);
 }
+
 function strings(value: unknown): string[] {
   return [...new Set(array(value, string))];
 }
+
 function url(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   const text = string(value);
-  if (!["https:", "http:"].includes(new URL(text).protocol)) return invalid();
+  try {
+    const parsed = new URL(text);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return invalid();
+    }
+  } catch {
+    return invalid();
+  }
   return text;
 }
+
+const ID_PATTERN = /^\d{1,20}$/;
+
+function numericId(value: unknown): string {
+  return typeof value === "string" && ID_PATTERN.test(value)
+    ? value
+    : invalid();
+}
+
+function assertBase64(value: string): void {
+  if (
+    value.length === 0 || value.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(value)
+  ) {
+    invalid();
+  }
+}
+
+function decodeBase64Bytes(value: string): Uint8Array<ArrayBuffer> {
+  assertBase64(value);
+  let binary: string;
+  try {
+    binary = atob(value);
+  } catch {
+    return invalid();
+  }
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
 function evidence(value: unknown): OverlayEvidence {
   const row = object(value);
-  return { tweetId: string(row.tweetId), tweetUrl: url(row.tweetUrl) };
+  const result: OverlayEvidence = { tweetId: numericId(row.tweetId) };
+  const tweetUrl = url(row.tweetUrl);
+  if (tweetUrl !== undefined) result.tweetUrl = tweetUrl;
+  return result;
 }
+
 function localList(value: unknown): LocalList {
   const row = object(value);
   return {
@@ -75,114 +162,355 @@ function localList(value: unknown): LocalList {
     createdAt: number(row.createdAt),
   };
 }
-function filtered(value: unknown): FilteredRecord {
+
+function isLocaleSetting(value: unknown): value is LocaleSetting {
+  return value === "auto" || value === "en" || value === "zh" ||
+    value === "ja" || value === "ru";
+}
+
+function parseConfig(
+  value: unknown,
+): Pick<
+  ExtensionConfig,
+  "subscriptions" | "enabled" | "localLists" | "onlineSubmission" | "locale"
+> {
   const row = object(value);
+  const localLists = row.localLists === undefined
+    ? []
+    : array(row.localLists, localList);
+  if (
+    new Set(localLists.map((item) => item.id)).size !== localLists.length
+  ) {
+    return invalid();
+  }
+  const rawLocale = row.locale;
+  if (rawLocale !== undefined && !isLocaleSetting(rawLocale)) return invalid();
   return {
-    userId: string(row.userId),
-    screenName: optionalString(row.screenName),
-    lists: strings(row.lists),
-    at: number(row.at),
+    subscriptions: strings(row.subscriptions),
+    enabled: boolean(row.enabled),
+    localLists,
+    onlineSubmission: row.onlineSubmission === undefined
+      ? ONLINE_SUBMISSION_DEFAULT
+      : boolean(row.onlineSubmission),
+    locale: rawLocale === undefined ? "auto" : rawLocale,
   };
 }
-function overlay(value: unknown): OverlayRecord {
+
+function parseReasonHistory(value: unknown): ReasonHistory | undefined {
+  if (value === undefined) return undefined;
   const row = object(value);
-  const lists = strings(row.lists);
-  const byList = row.evidence === undefined ? undefined : Object.fromEntries(
-    Object.entries(object(row.evidence)).map(([id, value]) => {
-      if (!lists.includes(id)) return invalid();
-      return [id, evidence(value)];
-    }),
-  );
-  return {
-    userId: string(row.userId),
-    screenName: optionalString(row.screenName),
-    lists,
+  const usedRow = object(row.lastUsed);
+  const lastUsed: Record<string, number> = {};
+  for (const [id, timestamp] of Object.entries(usedRow)) {
+    if (
+      id.length === 0 || typeof timestamp !== "number" ||
+      !Number.isFinite(timestamp) || timestamp < 0
+    ) {
+      return invalid();
+    }
+    lastUsed[id] = timestamp;
+  }
+  const lastSelection = array(row.lastSelection, string);
+  return normalizeReasonHistory({ lastUsed, lastSelection });
+}
+
+function localEntry(value: unknown): LocalListEntryRecord {
+  const row = object(value);
+  const screenName = optionalScreenName(row.screenName);
+  if (
+    row.screenNameLower !== undefined && typeof row.screenNameLower !== "string"
+  ) {
+    return invalid();
+  }
+  const record: LocalListEntryRecord = {
+    listId: string(row.listId),
+    userId: numericId(row.userId),
     addedAt: number(row.addedAt),
-    evidence: byList,
-    tweetId: optionalString(row.tweetId),
-    tweetUrl: url(row.tweetUrl),
   };
+  if (screenName !== undefined) {
+    record.screenName = screenName;
+    record.screenNameLower = screenName.toLowerCase();
+  }
+  if (row.evidence !== undefined) record.evidence = evidence(row.evidence);
+  return record;
 }
-function allowed(value: unknown): AllowRecord {
+
+function pendingOverride(value: unknown): PendingOverrideRecord {
   const row = object(value);
-  return {
-    userId: string(row.userId),
-    screenName: optionalString(row.screenName),
+  const screenName = optionalScreenName(row.screenName);
+  if (
+    row.screenNameLower !== undefined && typeof row.screenNameLower !== "string"
+  ) {
+    return invalid();
+  }
+  const record: PendingOverrideRecord = {
+    listId: string(row.listId),
+    userId: numericId(row.userId),
+    addedAt: number(row.addedAt),
+  };
+  if (screenName !== undefined) {
+    record.screenName = screenName;
+    record.screenNameLower = screenName.toLowerCase();
+  }
+  if (row.evidence !== undefined) record.evidence = evidence(row.evidence);
+  return record;
+}
+
+function allowRecord(value: unknown): AllowRecord {
+  const row = object(value);
+  const screenName = optionalScreenName(row.screenName);
+  if (
+    row.screenNameLower !== undefined && typeof row.screenNameLower !== "string"
+  ) {
+    return invalid();
+  }
+  const record: AllowRecord = {
+    userId: numericId(row.userId),
     at: number(row.at),
   };
+  if (screenName !== undefined) {
+    record.screenName = screenName;
+    record.screenNameLower = screenName.toLowerCase();
+  }
+  return record;
 }
-function outbox(value: unknown): OutboxRecord {
+
+function outboxRecord(value: unknown): OutboxRecord {
   const row = object(value);
   const attempts = number(row.attempts);
   if (!Number.isSafeInteger(attempts)) return invalid();
-  // 数据库自增主键只属于来源设备，合并时按举报内容去重，不能跨设备复用主键。
-  return {
-    userId: string(row.userId),
-    screenName: optionalString(row.screenName),
+  const screenName = optionalScreenName(row.screenName);
+  const tweetUrl = url(row.tweetUrl);
+  const lastError = optionalString(row.lastError);
+  // 数据库自增主键只属于来源设备；旧版 tweetText 也不再保留。
+  const record: OutboxRecord = {
     listId: string(row.listId),
-    tweetId: string(row.tweetId),
-    tweetUrl: url(row.tweetUrl),
-    tweetText: row.tweetText === undefined
-      ? undefined
-      : typeof row.tweetText === "string"
-      ? row.tweetText
-      : invalid(),
+    userId: numericId(row.userId),
+    tweetId: numericId(row.tweetId),
     createdAt: number(row.createdAt),
     attempts,
-    lastError: optionalString(row.lastError),
+  };
+  if (screenName !== undefined) record.screenName = screenName;
+  if (tweetUrl !== undefined) record.tweetUrl = tweetUrl;
+  if (lastError !== undefined) record.lastError = lastError;
+  return record;
+}
+
+function legacyFiltered(value: unknown): void {
+  const row = object(value);
+  numericId(row.userId);
+  optionalScreenName(row.screenName);
+  strings(row.lists);
+  number(row.at);
+}
+
+interface LegacyOverlayParsed {
+  userId: string;
+  screenName?: string;
+  lists: string[];
+  addedAt: number;
+  evidence?: Record<string, OverlayEvidence>;
+  tweetId?: string;
+  tweetUrl?: string;
+}
+
+function legacyEvidenceMap(
+  value: unknown,
+): Record<string, OverlayEvidence> {
+  const row = object(value);
+  const result: Record<string, OverlayEvidence> = {};
+  for (const [listId, item] of Object.entries(row)) {
+    result[listId] = evidence(item);
+  }
+  return result;
+}
+
+function legacyOverlay(value: unknown): LegacyOverlayParsed {
+  const row = object(value);
+  const lists = strings(row.lists);
+  const byList = row.evidence === undefined
+    ? undefined
+    : legacyEvidenceMap(row.evidence);
+  if (byList) {
+    for (const listId of Object.keys(byList)) {
+      if (!lists.includes(listId)) return invalid();
+    }
+  }
+  const screenName = optionalScreenName(row.screenName);
+  const tweetId = row.tweetId === undefined
+    ? undefined
+    : numericId(row.tweetId);
+  const tweetUrl = url(row.tweetUrl);
+  const result: LegacyOverlayParsed = {
+    userId: numericId(row.userId),
+    lists,
+    addedAt: number(row.addedAt),
+  };
+  if (screenName !== undefined) result.screenName = screenName;
+  if (byList !== undefined) result.evidence = byList;
+  if (tweetId !== undefined) result.tweetId = tweetId;
+  if (tweetUrl !== undefined) result.tweetUrl = tweetUrl;
+  return result;
+}
+
+function makeEntryBase(record: LegacyOverlayParsed, listId: string) {
+  const base: LocalListEntryRecord | PendingOverrideRecord = {
+    listId,
+    userId: record.userId,
+    addedAt: record.addedAt,
+  };
+  if (record.screenName !== undefined) {
+    base.screenName = record.screenName;
+    base.screenNameLower = record.screenName.toLowerCase();
+  }
+  const ev = overlayEvidence(record, listId);
+  if (ev) {
+    base.evidence = {
+      tweetId: ev.tweetId,
+      ...(ev.tweetUrl !== undefined ? { tweetUrl: ev.tweetUrl } : {}),
+    };
+  }
+  return base;
+}
+
+function parseLegacyPayload(
+  row: Record<string, unknown>,
+  exportedAt: number,
+  accountKey: string | null,
+): BackupPayloadV2 {
+  const config = parseConfig(row.config);
+  const dataRow = object(row.data);
+  if (dataRow.version !== 1) return invalid();
+  if (dataRow.filtered !== undefined) {
+    array(dataRow.filtered, legacyFiltered);
+  }
+  const overlay = array(dataRow.overlay, legacyOverlay);
+  const localIds = new Set(config.localLists.map((list) => list.id));
+  const localEntries: LocalListEntryRecord[] = [];
+  const pendingOverrides: PendingOverrideRecord[] = [];
+  for (const record of overlay) {
+    for (const listId of record.lists) {
+      const base = makeEntryBase(record, listId);
+      if (localIds.has(listId)) {
+        localEntries.push(base as LocalListEntryRecord);
+      } else {
+        pendingOverrides.push(base as PendingOverrideRecord);
+      }
+    }
+  }
+  const allow = array(dataRow.allow, allowRecord);
+  const outbox = array(dataRow.outbox, outboxRecord);
+  return {
+    version: 2,
+    exportedAt,
+    config,
+    accountKey,
+    data: {
+      version: 2,
+      exportedAt: number(dataRow.exportedAt),
+      localEntries,
+      pendingOverrides,
+      allow,
+      outbox,
+    },
   };
 }
 
 export function parseEnvelope(value: unknown): BackupEnvelope {
   const row = object(value);
-  if (row.version !== 1) return invalid();
+  const version = row.version;
+  if (version !== 1 && version !== 2) return invalid();
   const encrypted = boolean(row.encrypted);
-  return {
-    version: 1,
-    encrypted,
-    exportedAt: number(row.exportedAt),
-    data: string(row.data),
-    salt: encrypted ? string(row.salt) : undefined,
-    iv: encrypted ? string(row.iv) : undefined,
-  };
-}
+  const exportedAt = number(row.exportedAt);
+  const data = string(row.data);
+  assertBase64(data);
 
-export function parsePayload(value: unknown): BackupPayload {
-  const row = object(value);
-  const config = object(row.config);
-  const data = object(row.data);
-  if (row.version !== 1 || data.version !== 1) return invalid();
-  const locale = config.locale;
+  if (version === 1) {
+    if (!encrypted) {
+      return { version: 1, encrypted: false, exportedAt, data };
+    }
+    const saltText = string(row.salt);
+    const ivText = string(row.iv);
+    if (
+      decodeBase64Bytes(saltText).length !== 16 ||
+      decodeBase64Bytes(ivText).length !== 12
+    ) {
+      return invalid();
+    }
+    return {
+      version: 1,
+      encrypted: true,
+      exportedAt,
+      salt: saltText,
+      iv: ivText,
+      data,
+    };
+  }
+
+  if (!encrypted) {
+    return { version: 2, encrypted: false, exportedAt, data };
+  }
+  const kdfRow = object(row.kdf);
+  if (kdfRow.name !== "PBKDF2" || kdfRow.hash !== "SHA-256") return invalid();
+  const iterations = kdfRow.iterations;
   if (
-    locale !== undefined && locale !== "auto" && locale !== "en" && locale !== "zh" &&
-    locale !== "ja" && locale !== "ru"
-  ) return invalid();
-  const localLists = config.localLists === undefined
-    ? undefined
-    : array(config.localLists, localList);
-  if (localLists && new Set(localLists.map((list) => list.id)).size !== localLists.length) {
+    typeof iterations !== "number" || !Number.isSafeInteger(iterations) ||
+    iterations < 100_000 || iterations > 2_000_000
+  ) {
+    return invalid();
+  }
+  if (row.cipher !== "AES-256-GCM") return invalid();
+  const saltText = string(row.salt);
+  const ivText = string(row.iv);
+  if (
+    decodeBase64Bytes(saltText).length !== 16 ||
+    decodeBase64Bytes(ivText).length !== 12
+  ) {
     return invalid();
   }
   return {
-    version: 1,
-    exportedAt: number(row.exportedAt),
-    accountKey: row.accountKey === null ? null : string(row.accountKey),
-    config: {
-      subscriptions: strings(config.subscriptions),
-      enabled: boolean(config.enabled),
-      localLists,
-      onlineSubmission: config.onlineSubmission === undefined
-        ? undefined
-        : boolean(config.onlineSubmission),
-      locale,
-    },
+    version: 2,
+    encrypted: true,
+    exportedAt,
+    kdf: { name: "PBKDF2", hash: "SHA-256", iterations },
+    cipher: "AES-256-GCM",
+    salt: saltText,
+    iv: ivText,
+    data,
+  };
+}
+
+export function parsePayload(value: unknown): BackupPayloadV2 {
+  const row = object(value);
+  const version = row.version;
+  if (version !== 1 && version !== 2) return invalid();
+  const exportedAt = number(row.exportedAt);
+  const accountKey = row.accountKey === null
+    ? null
+    : string(row.accountKey);
+
+  if (version === 1) {
+    return parseLegacyPayload(row, exportedAt, accountKey);
+  }
+
+  const config = parseConfig(row.config);
+  const reasonHistory = parseReasonHistory(row.reasonHistory);
+  const dataRow = object(row.data);
+  if (dataRow.version !== 2) return invalid();
+  const payload: BackupPayloadV2 = {
+    version: 2,
+    exportedAt,
+    config,
+    accountKey,
     data: {
-      version: 1,
-      exportedAt: number(data.exportedAt),
-      filtered: array(data.filtered, filtered),
-      overlay: array(data.overlay, overlay),
-      allow: array(data.allow, allowed),
-      outbox: array(data.outbox, outbox),
+      version: 2,
+      exportedAt: number(dataRow.exportedAt),
+      localEntries: array(dataRow.localEntries, localEntry),
+      pendingOverrides: array(dataRow.pendingOverrides, pendingOverride),
+      allow: array(dataRow.allow, allowRecord),
+      outbox: array(dataRow.outbox, outboxRecord),
     },
   };
+  if (reasonHistory !== undefined) payload.reasonHistory = reasonHistory;
+  return payload;
 }

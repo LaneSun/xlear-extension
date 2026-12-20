@@ -50,7 +50,6 @@ export interface ExtensionConfig {
   localLists: LocalList[];
   /** WebDAV 配置。 */
   webdav: {
-    enabled: boolean;
     url: string;
     username: string;
     password: string;
@@ -66,13 +65,55 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
   onlineSubmission: ONLINE_SUBMISSION_DEFAULT,
   locale: "auto",
   webdav: {
-    enabled: false,
     url: "",
     username: "",
     password: "",
     passphrase: "",
   },
 };
+
+const LOCALE_SETTINGS: readonly LocaleSetting[] = ["auto", "en", "zh", "ja", "ru"];
+
+function isLocaleSetting(value: unknown): value is LocaleSetting {
+  return typeof value === "string" &&
+    (LOCALE_SETTINGS as readonly string[]).includes(value);
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function asString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function normalizeWebdav(raw: unknown): ExtensionConfig["webdav"] {
+  const source = asRecord(raw);
+  return {
+    url: asString(source.url),
+    username: asString(source.username),
+    password: asString(source.password),
+    passphrase: asString(source.passphrase),
+  };
+}
+
+function normalizeSubscriptions(
+  raw: unknown,
+  localIds: ReadonlySet<string>,
+): string[] {
+  if (!Array.isArray(raw)) return [];
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string" || item.length === 0) continue;
+    if (localIds.has(item) || seen.has(item)) continue;
+    seen.add(item);
+    result.push(item);
+  }
+  return result;
+}
 
 /**
  * 把存储里的原始配置归一化成当前形状：缺失的键补默认值、**只保留当前定义的键**。
@@ -85,23 +126,22 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
  * 纯函数（不吃 storage），因此这些语义可以直接单测。`config.ts` 的读写都过它。
  */
 export function normalizeConfig(raw: unknown): ExtensionConfig {
-  const stored = (raw ?? {}) as Partial<ExtensionConfig> &
-    Record<string, unknown>;
-  const merged: Record<string, unknown> = { ...DEFAULT_CONFIG };
-  for (const key of Object.keys(DEFAULT_CONFIG)) {
-    if (stored[key] !== undefined) merged[key] = stored[key];
-  }
+  const stored = asRecord(raw);
   const localLists = normalizeLocalLists(stored.localLists);
   const localIds = new Set(localLists.map((list) => list.id));
   return {
-    ...(merged as unknown as ExtensionConfig),
-    webdav: { ...DEFAULT_CONFIG.webdav, ...(stored.webdav ?? {}) },
-    localLists,
     // 不变量：订阅里只有服务器列表。本地列表走本地判定，绝不进网络路径 ——
     // 早前的版本把它写进了订阅，于是同步器拿一个服务器不存在的 id 去问，界面报"列表不存在"。
-    subscriptions: [...new Set(stored.subscriptions ?? [])].filter((id) =>
-      !localIds.has(id)
-    ),
+    subscriptions: normalizeSubscriptions(stored.subscriptions, localIds),
+    enabled: typeof stored.enabled === "boolean"
+      ? stored.enabled
+      : DEFAULT_CONFIG.enabled,
+    onlineSubmission: typeof stored.onlineSubmission === "boolean"
+      ? stored.onlineSubmission
+      : DEFAULT_CONFIG.onlineSubmission,
+    locale: isLocaleSetting(stored.locale) ? stored.locale : DEFAULT_CONFIG.locale,
+    localLists,
+    webdav: normalizeWebdav(stored.webdav),
   };
 }
 
