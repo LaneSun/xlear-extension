@@ -368,6 +368,9 @@ async function handleInterceptedBlock(
         cancel: t("common.cancel"),
         reusePrevious: t("dialog.reusePrevious"),
         reusePreviousHint: t("dialog.reusePreviousHint", { lists: "{lists}" }),
+        search: t("dialog.search"),
+        noMatch: t("dialog.noMatch"),
+        localBadge: t("dialog.localBadge"),
       },
     });
 

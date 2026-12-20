@@ -15,11 +15,35 @@ export const EXT_DICT: Dict = {
     "この投稿の X ブロックメニューを開けませんでした",
     "Не удалось открыть меню блокировки X для этого поста",
   ],
+  "card.compact": [
+    "@{user} · {lists}",
+    "@{user} · {lists}",
+    "@{user} · {lists}",
+    "@{user} · {lists}",
+  ],
+  "card.compactNoHandle": [
+    "Hidden · {lists}",
+    "已隐藏 · {lists}",
+    "非表示 · {lists}",
+    "Скрыто · {lists}",
+  ],
+  "card.hideAgain": [
+    "Hide again",
+    "重新隐藏",
+    "再び隠す",
+    "Скрыть снова",
+  ],
   "card.listSeparator": [
     ", ",
     "、",
     "、",
     ", ",
+  ],
+  "card.moreActions": [
+    "More actions",
+    "更多操作",
+    "その他の操作",
+    "Другие действия",
   ],
   "card.neverHide": [
     "Never hide again",
@@ -50,6 +74,12 @@ export const EXT_DICT: Dict = {
     "该账号在{lists}中",
     "このアカウントは{lists}に含まれています",
     "Этот аккаунт в списке {lists}",
+  ],
+  "card.viewEvidence": [
+    "View evidence",
+    "查看依据",
+    "根拠を見る",
+    "Посмотреть основу",
   ],
   "diag.antiFlash": [
     "Anti-flash protection",
@@ -189,6 +219,18 @@ export const EXT_DICT: Dict = {
     "まだどのリストも購読していません。拡張機能の設定で選ぶと、ブロックと同時に報告できます。",
     "Вы ещё не подписаны ни на один список. Выберите их в настройках расширения, чтобы сообщать вместе с блокировкой.",
   ],
+  "dialog.localBadge": [
+    "Local",
+    "仅本地",
+    "端末のみ",
+    "Локально",
+  ],
+  "dialog.noMatch": [
+    "No matching lists",
+    "没有匹配的列表",
+    "一致するリストがありません",
+    "Нет подходящих списков",
+  ],
   "dialog.processing": [
     "Working…",
     "处理中…",
@@ -212,6 +254,12 @@ export const EXT_DICT: Dict = {
     "已保存到本机的 {n} 个本地列表。",
     "この端末のローカルリスト {n} 件に保存しました。",
     "Сохранено в локальные списки на этом устройстве: {n}.",
+  ],
+  "dialog.search": [
+    "Search lists…",
+    "搜索列表…",
+    "リストを検索…",
+    "Поиск списков…",
   ],
   "dialog.submitDisabled": [
     "Online submission is off, so this report only applies on this device.",
@@ -242,6 +290,18 @@ export const EXT_DICT: Dict = {
     "屏蔽 @{user}？",
     "@{user} をブロックしますか？",
     "Заблокировать @{user}?",
+  ],
+  "ext.accountBannedHint": [
+    "Reporting account suspended by server. Local filtering still works normally.",
+    "当前上报账号已被服务端停用，本地隐藏过滤仍正常生效。",
+    "報告アカウントがサーバーにより停止されています。ローカル非表示は引き続き有効です。",
+    "Аккаунт жалоб приостановлен сервером. Локальная фильтрация работает.",
+  ],
+  "ext.activeLists": [
+    "Active lists",
+    "已启用列表",
+    "有効なリスト",
+    "Активные списки",
   ],
   "ext.api.accountBanned": [
     "Your reporting account has been suspended by the server.",
@@ -278,6 +338,12 @@ export const EXT_DICT: Dict = {
     "备份文件缺少加密参数",
     "バックアップファイルに暗号化パラメータがありません",
     "В файле резервной копии отсутствуют параметры шифрования",
+  ],
+  "ext.chooseLists": [
+    "Choose lists",
+    "选择列表",
+    "リストを選ぶ",
+    "Выбрать списки",
   ],
   "ext.diagnostics.contentScript": [
     "Content script",
@@ -375,6 +441,12 @@ export const EXT_DICT: Dict = {
     "サーバーへのアクセスが許可されていないため、同期を開始できません。",
     "Доступ к серверу не предоставлен, синхронизация невозможна.",
   ],
+  "ext.noListsHint": [
+    "No lists enabled yet. Choose community or custom lists to start filtering.",
+    "还没有启用任何列表。选择一个共享或自定义列表即可开始过滤。",
+    "有効なリストがまだありません。リストを選んでフィルタを開始しましょう。",
+    "Нет активных списков. Выберите списки, чтобы начать фильтрацию.",
+  ],
   "ext.onlineSubmission": [
     "Online submission",
     "在线提交",
@@ -405,6 +477,24 @@ export const EXT_DICT: Dict = {
     "Xlear",
     "Xlear",
   ],
+  "ext.retryDone": [
+    "Retry finished",
+    "重试完成",
+    "再試行が完了しました",
+    "Повтор завершён",
+  ],
+  "ext.retryNow": [
+    "Retry now",
+    "立即重试",
+    "今すぐ再試行",
+    "Повторить",
+  ],
+  "ext.retrying": [
+    "Retrying…",
+    "重试中…",
+    "再試行中…",
+    "Повтор…",
+  ],
   "ext.sync.cursorStalled": [
     "Server delta cursor did not advance",
     "服务端差量游标没有前进",
@@ -434,6 +524,12 @@ export const EXT_DICT: Dict = {
     "立即同步",
     "今すぐ同期",
     "Синхронизировать",
+  ],
+  "ext.syncedAccounts": [
+    "Synced blocklist accounts",
+    "已同步屏蔽账号",
+    "同期済みアカウント",
+    "Аккаунтов в списках",
   ],
   "ext.syncing": [
     "Syncing…",
@@ -681,6 +777,12 @@ export const EXT_DICT: Dict = {
     "、{n} 件のリストで失敗",
     ", ошибок: {n}",
   ],
+  "onboarding.done.skipped": [
+    "You're ready! You can subscribe to shared lists or create custom lists anytime in Options.",
+    "已就绪！你可以随时在扩展选项里订阅共享列表或创建自定义列表。",
+    "準備完了です。共有リストの購読やカスタムリストの作成はいつでも設定から行えます。",
+    "Готово! Подписаться на общие списки или создать свои можно в любое время в настройках.",
+  ],
   "onboarding.done.summary": [
     "Synced {n} entries{failed}.",
     "已同步 {n} 条过滤条目{failed}。",
@@ -717,11 +819,41 @@ export const EXT_DICT: Dict = {
     "設定を開く",
     "Открыть настройки",
   ],
+  "onboarding.openX": [
+    "Open X.com",
+    "打开 X.com",
+    "X.com を開く",
+    "Открыть X.com",
+  ],
+  "onboarding.skip": [
+    "Skip for now",
+    "暂不订阅，先进入使用",
+    "今はスキップして始める",
+    "Пропустить и продолжить",
+  ],
   "onboarding.start": [
     "Confirm and start syncing",
     "确认并开始同步",
     "確定して同期を開始",
     "Подтвердить и начать",
+  ],
+  "onboarding.step.connect": [
+    "Connect",
+    "授权连接",
+    "接続",
+    "Доступ",
+  ],
+  "onboarding.step.done": [
+    "Ready",
+    "开始使用",
+    "準備完了",
+    "Готово",
+  ],
+  "onboarding.step.lists": [
+    "Choose lists",
+    "选择列表",
+    "リスト選択",
+    "Списки",
   ],
   "onboarding.syncing": [
     "Pulling all entries for the first time, this can take a few seconds.",
@@ -734,6 +866,48 @@ export const EXT_DICT: Dict = {
     "欢迎使用 Xlear",
     "Xlear へようこそ",
     "Добро пожаловать в Xlear",
+  ],
+  "options.accounts.attempts": [
+    "{n} attempt(s)",
+    "已尝试 {n} 次",
+    "試行 {n} 回",
+    "Попыток: {n}",
+  ],
+  "options.accounts.outboxEmpty": [
+    "Queue is empty.",
+    "队列为空。",
+    "キューは空です。",
+    "Очередь пуста.",
+  ],
+  "options.accounts.outboxTitle": [
+    "Retry queue",
+    "待重试提交队列",
+    "再送信キュー",
+    "Очередь повтора",
+  ],
+  "options.accounts.pendingNote": [
+    "Accounts you reported to shared lists; already hidden on this device while awaiting review.",
+    "你向共享列表提交的举报，平台复核前已在本机先行隐藏。",
+    "共有リストへ報告したアカウントです。審査前からこの端末で非表示になります。",
+    "Аккаунты, отправленные в общие списки; уже скрыты локально до проверки.",
+  ],
+  "options.accounts.pendingTitle": [
+    "Pending review reports",
+    "待平台复核的举报",
+    "審査待ちの報告",
+    "Жалобы на проверке",
+  ],
+  "options.accounts.search": [
+    "Filter by @handle or ID…",
+    "按 @用户名或 ID 筛选…",
+    "@ユーザー名または ID で絞り込み…",
+    "Фильтр по @имени или ID…",
+  ],
+  "options.accounts.viewPost": [
+    "Post",
+    "原帖",
+    "投稿",
+    "Пост",
   ],
   "options.allow.empty": [
     "Empty.",
@@ -759,11 +933,59 @@ export const EXT_DICT: Dict = {
     "許可リスト",
     "Разрешённые",
   ],
+  "options.backup.keepLocalKey": [
+    "Keep current key",
+    "保留本机密钥",
+    "現在の鍵を維持",
+    "Оставить текущий",
+  ],
+  "options.backup.keyConflictBody": [
+    "Your other lists and preferences were merged. Keep this device's reporting account key, or switch to the one from the backup?",
+    "其他订阅、本地列表和设置已合并。要保留本机当前的举报账号密钥，还是切换到备份里的密钥？",
+    "購読やローカルリストは統合されました。この端末の報告アカウント鍵を維持しますか、それともバックアップの鍵に切り替えますか？",
+    "Списки и настройки объединены. Оставить текущий ключ аккаунта или переключиться на ключ из копии?",
+  ],
+  "options.backup.keyConflictTitle": [
+    "Account key differs",
+    "备份里的账号密钥与本机不同",
+    "アカウント鍵が異なります",
+    "Ключ аккаунта отличается",
+  ],
+  "options.backup.useBackupKey": [
+    "Use backup key",
+    "使用备份密钥",
+    "バックアップの鍵を使う",
+    "Использовать из копии",
+  ],
   "options.danger.clear": [
     "Clear local data",
     "清空本地数据",
     "ローカルデータを消去",
     "Очистить данные",
+  ],
+  "options.danger.cleared": [
+    "Local data cleared.",
+    "已清空本地数据。",
+    "ローカルデータを消去しました。",
+    "Локальные данные очищены.",
+  ],
+  "options.danger.confirmTitle": [
+    "Clear all local data?",
+    "确认清空全部本地数据？",
+    "ローカルデータをすべて消去しますか？",
+    "Очистить все локальные данные?",
+  ],
+  "options.danger.note": [
+    "Removes all synced blocklist caches, custom list entries, pending reports, allowed accounts, and counters on this device.",
+    "将清空本机全部已同步缓存、本地列表条目、待复核举报、已放行账号与计数记录。",
+    "この端末上の同期キャッシュ、ローカル項目、未処理報告、許可アカウント、統計をすべて消去します。",
+    "Удалит весь локальный кэш списков, записи, очереди, разрешённые аккаунты и счётчики на этом устройстве.",
+  ],
+  "options.danger.title": [
+    "Danger zone",
+    "危险操作",
+    "危険な操作",
+    "Опасная зона",
   ],
   "options.diagnostics.missing": [
     "Not found",
@@ -807,11 +1029,23 @@ export const EXT_DICT: Dict = {
     "診断",
     "Диагностика",
   ],
+  "options.lang.auto": [
+    "Follow browser",
+    "跟随浏览器",
+    "ブラウザーに合わせる",
+    "Как в браузере",
+  ],
   "options.lastSyncError": [
     "Problem during the last sync: {error}",
     "最近一次同步的问题：{error}",
     "前回の同期の問題：{error}",
     "Проблема при последней синхронизации: {error}",
+  ],
+  "options.lists.community": [
+    "Community shared lists",
+    "社区共享列表",
+    "コミュニティ共有リスト",
+    "Общие списки сообщества",
   ],
   "options.lists.empty": [
     "No lists available yet.",
@@ -824,6 +1058,12 @@ export const EXT_DICT: Dict = {
     "勾选要生效的列表。",
     "適用するリストにチェックを入れます。",
     "Отметьте списки, которые нужно применять.",
+  ],
+  "options.lists.preview": [
+    "Preview",
+    "预览",
+    "プレビュー",
+    "Открыть",
   ],
   "options.lists.title": [
     "Subscribed lists",
@@ -891,6 +1131,18 @@ export const EXT_DICT: Dict = {
     "同期状況",
     "Состояние синхронизации",
   ],
+  "options.tab.accounts": [
+    "Accounts",
+    "账号记录",
+    "アカウント",
+    "Аккаунты",
+  ],
+  "options.tab.advanced": [
+    "Advanced",
+    "高级与诊断",
+    "詳細・診断",
+    "Дополнительно",
+  ],
   "options.tab.data": [
     "Data",
     "数据",
@@ -908,6 +1160,12 @@ export const EXT_DICT: Dict = {
     "常规",
     "一般",
     "Общие",
+  ],
+  "options.tab.generalBackup": [
+    "General & Backup",
+    "常规与备份",
+    "一般・バックアップ",
+    "Общие и копии",
   ],
   "options.tab.lists": [
     "Lists",
@@ -927,11 +1185,29 @@ export const EXT_DICT: Dict = {
     "Xlear の設定",
     "Настройки Xlear",
   ],
+  "options.transfer.chooseFile": [
+    "Choose backup file (.json)",
+    "选择备份文件（.json）",
+    "バックアップファイルを選択 (.json)",
+    "Выбрать файл копии (.json)",
+  ],
   "options.transfer.export": [
     "Export to file",
     "导出到文件",
     "ファイルに書き出す",
     "Экспорт в файл",
+  ],
+  "options.transfer.exported": [
+    "Backup file exported.",
+    "备份文件已导出。",
+    "バックアップを書き出しました。",
+    "Файл резервной копии сохранён.",
+  ],
+  "options.transfer.hidePassphrase": [
+    "Hide passphrase",
+    "隐藏口令",
+    "パスフレーズを隠す",
+    "Скрыть пароль",
   ],
   "options.transfer.import": [
     "Import",
@@ -969,11 +1245,35 @@ export const EXT_DICT: Dict = {
     "パスフレーズ",
     "Пароль",
   ],
+  "options.transfer.pasteToggle": [
+    "Or paste JSON manually",
+    "或手动粘贴 JSON 文本",
+    "または JSON を直接貼り付け",
+    "Или вставить JSON вручную",
+  ],
+  "options.transfer.showPassphrase": [
+    "Show passphrase",
+    "显示口令",
+    "パスフレーズを表示",
+    "Показать пароль",
+  ],
   "options.transfer.title": [
     "Export / import",
     "导出 / 导入",
     "エクスポート / インポート",
     "Экспорт / импорт",
+  ],
+  "options.webdav.conflictTitle": [
+    "Remote backup changed",
+    "远端备份已被更新",
+    "リモートのバックアップが更新されています",
+    "Удалённая копия изменилась",
+  ],
+  "options.webdav.forceOverwrite": [
+    "Force overwrite",
+    "强制覆盖远端",
+    "強制上書き",
+    "Перезаписать принудительно",
   ],
   "options.webdav.noPermission": [
     "Access to {url} was not granted; WebDAV will not work.",
@@ -1016,6 +1316,12 @@ export const EXT_DICT: Dict = {
     "上传",
     "アップロード",
     "Загрузить",
+  ],
+  "options.webdav.saved": [
+    "WebDAV settings saved.",
+    "WebDAV 配置已保存。",
+    "WebDAV 設定を保存しました。",
+    "Настройки WebDAV сохранены.",
   ],
   "options.webdav.test": [
     "Save and test connection",

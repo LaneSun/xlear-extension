@@ -15,11 +15,35 @@ export const CONTENT_DICT: Dict = {
     "この投稿の X ブロックメニューを開けませんでした",
     "Не удалось открыть меню блокировки X для этого поста",
   ],
+  "card.compact": [
+    "@{user} · {lists}",
+    "@{user} · {lists}",
+    "@{user} · {lists}",
+    "@{user} · {lists}",
+  ],
+  "card.compactNoHandle": [
+    "Hidden · {lists}",
+    "已隐藏 · {lists}",
+    "非表示 · {lists}",
+    "Скрыто · {lists}",
+  ],
+  "card.hideAgain": [
+    "Hide again",
+    "重新隐藏",
+    "再び隠す",
+    "Скрыть снова",
+  ],
   "card.listSeparator": [
     ", ",
     "、",
     "、",
     ", ",
+  ],
+  "card.moreActions": [
+    "More actions",
+    "更多操作",
+    "その他の操作",
+    "Другие действия",
   ],
   "card.neverHide": [
     "Never hide again",
@@ -50,6 +74,12 @@ export const CONTENT_DICT: Dict = {
     "该账号在{lists}中",
     "このアカウントは{lists}に含まれています",
     "Этот аккаунт в списке {lists}",
+  ],
+  "card.viewEvidence": [
+    "View evidence",
+    "查看依据",
+    "根拠を見る",
+    "Посмотреть основу",
   ],
   "common.cancel": [
     "Cancel",
@@ -237,6 +267,18 @@ export const CONTENT_DICT: Dict = {
     "まだどのリストも購読していません。拡張機能の設定で選ぶと、ブロックと同時に報告できます。",
     "Вы ещё не подписаны ни на один список. Выберите их в настройках расширения, чтобы сообщать вместе с блокировкой.",
   ],
+  "dialog.localBadge": [
+    "Local",
+    "仅本地",
+    "端末のみ",
+    "Локально",
+  ],
+  "dialog.noMatch": [
+    "No matching lists",
+    "没有匹配的列表",
+    "一致するリストがありません",
+    "Нет подходящих списков",
+  ],
   "dialog.processing": [
     "Working…",
     "处理中…",
@@ -260,6 +302,12 @@ export const CONTENT_DICT: Dict = {
     "已保存到本机的 {n} 个本地列表。",
     "この端末のローカルリスト {n} 件に保存しました。",
     "Сохранено в локальные списки на этом устройстве: {n}.",
+  ],
+  "dialog.search": [
+    "Search lists…",
+    "搜索列表…",
+    "リストを検索…",
+    "Поиск списков…",
   ],
   "dialog.submitDisabled": [
     "Online submission is off, so this report only applies on this device.",

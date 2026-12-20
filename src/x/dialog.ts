@@ -16,7 +16,10 @@ import { observeTheme, themeVariables } from "./theme.ts";
 import { lockPageScroll } from "../ui/scroll-lock.ts";
 import { watchPageContext } from "./page-context.ts";
 import type { DialogList } from "./dialoglists.ts";
-import { type ReasonHistory, recentReasonLists } from "../core/reason-history.ts";
+import {
+  type ReasonHistory,
+  recentReasonLists,
+} from "../core/reason-history.ts";
 
 export type { DialogList };
 
@@ -45,6 +48,9 @@ export interface DialogOptions {
     reusePrevious: string;
     /** 含 {lists} 占位符。 */
     reusePreviousHint: string;
+    search?: string;
+    noMatch?: string;
+    localBadge?: string;
   };
 }
 
@@ -72,54 +78,90 @@ const DIALOG_CSS = `
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--xlear-mask, rgba(91, 112, 131, 0.4));
-    font-family: var(--xlear-font);
+    background: var(--xl-mask, rgba(91, 112, 131, 0.4));
+    font-family: var(--xl-font);
     box-sizing: border-box;
     padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
     overscroll-behavior: contain;
   }
   .sheet {
     width: min(360px, 100%);
-    max-height: 100%;
+    max-height: min(640px, 100%);
     min-height: 0;
     display: flex;
     flex-direction: column;
-    overflow-y: auto;
+    overflow: hidden;
     overflow-wrap: anywhere;
     padding: var(--sheet-pad);
     border-radius: 16px;
-    background: var(--xlear-bg);
-    color-scheme: var(--xlear-color-scheme);
-    color: var(--xlear-text);
+    border: 1px solid var(--xl-border-subtle);
+    background: var(--xl-bg);
+    color-scheme: var(--xl-color-scheme);
+    color: var(--xl-text);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
     box-sizing: border-box;
   }
-  h1 { flex: none; margin: 0 0 16px; font-size: 20px; line-height: 24px; font-weight: 700; }
-  .heading { flex: none; display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+  h1 { flex: none; margin: 0 0 12px; font-size: 20px; line-height: 24px; font-weight: 700; }
+  .heading { flex: none; display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
   .heading h1 { flex: 1; min-width: 0; margin: 0; }
-  .heading .reuse { flex: none; max-width: 45%; padding: 6px 10px; font-size: 13px; }
-  /* 列表区：上下各一条贯通整宽的细分隔线（用负外边距抵消 sheet 的内边距），
-     列表自身定高 + 内部滚动，滚动条隐藏。 */
+  .reuse-pill {
+    flex: none;
+    display: block;
+    width: 100%;
+    min-height: 36px;
+    margin: 0 0 12px;
+    padding: 6px 12px;
+    border-radius: 9999px;
+    font-size: 13px;
+    line-height: 18px;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .search-input {
+    flex: none;
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 40px;
+    margin: 0 0 12px;
+    padding: 8px 12px;
+    border: 1px solid var(--xl-border-control);
+    border-radius: 9999px;
+    background: transparent;
+    color: var(--xl-text);
+    font: inherit;
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .search-input::placeholder { color: var(--xl-muted); }
+  /* 列表区是唯一的纵向滚动容器，避免嵌套滚动。 */
   .lists-section {
-    min-height: 48px;
+    flex: 1 1 auto;
+    min-height: 72px;
+    max-height: 300px;
     overflow-y: auto;
     overscroll-behavior: contain;
+    scrollbar-width: thin;
     margin: 0 calc(-1 * var(--sheet-pad)) 16px;
     padding: 0 var(--sheet-pad);
-    border-top: 1px solid var(--xlear-border);
-    border-bottom: 1px solid var(--xlear-border);
+    border-top: 1px solid var(--xl-border-subtle);
+    border-bottom: 1px solid var(--xl-border-subtle);
+    background:
+      linear-gradient(var(--xl-bg) 30%, transparent) local top / 100% 22px no-repeat,
+      linear-gradient(transparent, var(--xl-bg) 70%) local bottom / 100% 22px no-repeat,
+      radial-gradient(farthest-side at 50% 0, rgba(0, 0, 0, 0.22), transparent) scroll top / 100% 10px no-repeat,
+      radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, 0.22), transparent) scroll bottom / 100% 10px no-repeat;
   }
-  .lists-section > p.empty { margin: 0; padding: 14px 0; }
+  .lists-section > p.empty { margin: 0; padding: 14px 0; color: var(--xl-muted); }
   ul.lists {
     list-style: none;
     margin: 0;
     padding: 12px 0;
-    max-height: 240px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-width: none;
+    overflow: visible;
+    max-height: none;
   }
-  ul.lists::-webkit-scrollbar { width: 0; height: 0; }
+  ul.lists li[hidden] { display: none; }
   ul.lists li + li { margin-top: 10px; }
   label.option { min-height: 44px; display: flex; gap: 10px; align-items: flex-start; cursor: pointer; font-size: 15px; }
   /* 圆形勾选：与扩展页面里的列表复选框同一套观感（那边是 .xl-list-row input[type="checkbox"]）。 */
@@ -129,15 +171,15 @@ const DIALOG_CSS = `
     width: 20px;
     height: 20px;
     margin: 3px 0 0;
-    border: 1.5px solid var(--xlear-border);
+    border: 1.5px solid var(--xl-border-control);
     border-radius: 50%;
     background: transparent;
     position: relative;
     cursor: pointer;
     transition: background-color 0.15s ease, border-color 0.15s ease;
   }
-  label.option:hover input:not(:checked) { border-color: var(--xlear-muted); }
-  label.option input:checked { background: var(--xlear-accent); border-color: var(--xlear-accent); }
+  label.option:hover input:not(:checked) { border-color: var(--xl-muted); }
+  label.option input:checked { background: var(--xl-accent); border-color: var(--xl-accent); }
   label.option input::after {
     content: "";
     position: absolute;
@@ -150,8 +192,20 @@ const DIALOG_CSS = `
     transition: opacity 0.12s ease;
   }
   label.option input:checked::after { opacity: 1; }
-  .name { display: block; font-weight: 700; }
-  .reason { display: block; margin-top: 2px; color: var(--xlear-muted); font-size: 13px; line-height: 18px; }
+  .name-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .name { display: inline; font-weight: 700; }
+  .badge-local {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border: 1px solid var(--xl-border-control);
+    border-radius: 9999px;
+    color: var(--xl-muted);
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 600;
+  }
+  .reason { display: block; margin-top: 2px; color: var(--xl-muted); font-size: 13px; line-height: 18px; }
   /* 与 X 原生弹窗一致：两键之间 12px。 */
   .actions { flex: none; display: flex; flex-direction: column; gap: 12px; }
   /* 主操作占一行，取消单独一行，省纵向空间。 */
@@ -170,20 +224,21 @@ const DIALOG_CSS = `
     cursor: pointer;
     touch-action: manipulation;
   }
-  :focus-visible { outline: 2px solid var(--xlear-accent); outline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--xl-accent); outline-offset: 2px; }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
-  .primary { background: var(--xlear-danger); color: #ffffff; }
+  .primary { background: var(--xl-danger); color: #ffffff; }
   /* 非破坏性动作（例如「不再隐藏」）用品牌色，不借用表示屏蔽的红色。 */
-  .accent { background: var(--xlear-accent); color: #ffffff; }
+  .accent { background: var(--xl-accent); color: #ffffff; }
   .primary:not(:disabled):hover { filter: brightness(1.1); }
   .accent:not(:disabled):hover { filter: brightness(1.1); }
-  .ghost { background: transparent; border-color: var(--xlear-border); color: var(--xlear-text); }
-  .ghost:not(:disabled):hover { background: var(--xlear-panel); }
+  .ghost { background: transparent; border: 1px solid var(--xl-border-control); color: var(--xl-text); }
+  .ghost:not(:disabled):hover { background: var(--xl-panel); }
 `;
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
-  options: { class?: string; text?: string; attrs?: Record<string, string> } = {},
+  options: { class?: string; text?: string; attrs?: Record<string, string> } =
+    {},
 ): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (options.class) node.className = options.class;
@@ -226,6 +281,29 @@ function buildSheet(
     }),
   );
   sheet.append(heading);
+  if (previousIds.length > 0) {
+    const names = lists.filter((item) => previousIds.includes(item.id)).map((
+      item,
+    ) => item.name);
+    const hint = strings.reusePreviousHint.replaceAll(
+      "{lists}",
+      names.join(" / "),
+    );
+    const reuse = element("button", {
+      class: "ghost reuse reuse-pill",
+      text: `${strings.reusePrevious}: ${names.join(" / ")}`,
+      attrs: { type: "button", title: hint, "aria-label": hint },
+    });
+    reuse.addEventListener("click", () => {
+      selected.clear();
+      for (const [id, checkbox] of checkboxes) {
+        checkbox.checked = previousIds.includes(id);
+        if (checkbox.checked) selected.add(id);
+      }
+      updatePrimaryLabel();
+    });
+    sheet.append(reuse);
+  }
 
   const confirmButton = element("button", {
     class: "primary",
@@ -255,7 +333,7 @@ function buildSheet(
   });
 
   // 调用方保证至少有一条名单：一条都没有时不该抢 X 自己的屏蔽流程（见 blockmenu）。
-  const listsSection = element("div", { class: "lists-section" });
+  const rowItems: Array<{ row: HTMLLIElement; item: DialogList }> = [];
   const list = element("ul", { class: "lists" });
   for (const item of lists) {
     const checkbox = element("input", { attrs: { type: "checkbox" } });
@@ -267,41 +345,58 @@ function buildSheet(
     });
     const label = element("label", { class: "option" });
     const text = element("span");
+    const nameRow = element("span", { class: "name-row" });
+    nameRow.append(element("span", { class: "name", text: item.name }));
+    if (item.isLocal === true) {
+      nameRow.append(
+        element("span", {
+          class: "badge-local",
+          text: strings.localBadge ?? "Local",
+        }),
+      );
+    }
     text.append(
-      element("span", { class: "name", text: item.name }),
+      nameRow,
       element("span", { class: "reason", text: item.reason }),
     );
     label.append(checkbox, text);
     const row = element("li");
     row.append(label);
     list.append(row);
+    rowItems.push({ row, item });
   }
+  const listsSection = element("div", { class: "lists-section" });
   listsSection.append(list);
-  sheet.append(listsSection);
-
-  if (previousIds.length > 0) {
-    const names = lists.filter((item) => previousIds.includes(item.id)).map((
-      item,
-    ) => item.name);
-    const hint = strings.reusePreviousHint.replaceAll(
-      "{lists}",
-      names.join(" / "),
-    );
-    const reuse = element("button", {
-      class: "ghost reuse",
-      text: strings.reusePrevious,
-      attrs: { type: "button", title: hint, "aria-label": hint },
+  if (lists.length > 5) {
+    const search = element("input", {
+      class: "search-input",
+      attrs: {
+        type: "search",
+        placeholder: strings.search ?? "",
+        "aria-label": strings.search ?? "",
+      },
     });
-    reuse.addEventListener("click", () => {
-      selected.clear();
-      for (const [id, checkbox] of checkboxes) {
-        checkbox.checked = previousIds.includes(id);
-        if (checkbox.checked) selected.add(id);
+    const empty = element("p", {
+      class: "empty",
+      text: strings.noMatch ?? "",
+    });
+    empty.hidden = true;
+    search.addEventListener("input", () => {
+      const query = search.value.trim().toLowerCase();
+      let visible = 0;
+      for (const { row, item } of rowItems) {
+        const matches = query.length === 0 ||
+          item.name.toLowerCase().includes(query) ||
+          item.reason.toLowerCase().includes(query);
+        row.hidden = !matches;
+        if (matches) visible++;
       }
-      updatePrimaryLabel();
+      empty.hidden = visible > 0;
     });
-    heading.append(reuse);
+    listsSection.append(empty);
+    sheet.append(search);
   }
+  sheet.append(listsSection);
 
   const actions = element("div", { class: "actions" });
   const cancel = element("button", {
@@ -410,7 +505,9 @@ function openDialog<T>(
   cancelValue: T,
   signal?: AbortSignal,
 ): Promise<T> {
-  if (isReasonDialogOpen() || signal?.aborted) return Promise.resolve(cancelValue);
+  if (isReasonDialogOpen() || signal?.aborted) {
+    return Promise.resolve(cancelValue);
+  }
   return new Promise<T>((resolve) => {
     const previous = document.activeElement;
     let activeSheet: HTMLElement | null = null;
@@ -440,7 +537,10 @@ function openDialog<T>(
       host?.remove();
       activeSheet = null;
       unlockScroll(restorePosition);
-      if (restorePosition && previous instanceof HTMLElement && previous.isConnected) {
+      if (
+        restorePosition && previous instanceof HTMLElement &&
+        previous.isConnected
+      ) {
         previous.focus({ preventScroll: true });
       }
       resolve(value);

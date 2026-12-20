@@ -19,11 +19,15 @@ import type {
   SubmitResponse,
 } from "../src/core/messaging.ts";
 import { sendMessage } from "../src/core/messaging.ts";
-import { applyLocale, t } from "../src/i18n.content.ts";
-import { installBlockMenuInterceptor, startBlockOnX } from "../src/x/blockmenu.ts";
+import { applyLocale, localeSignal, t } from "../src/i18n.content.ts";
+import {
+  installBlockMenuInterceptor,
+  startBlockOnX,
+} from "../src/x/blockmenu.ts";
 import { type DialogList, dialogLists } from "../src/x/dialoglists.ts";
 import { installFilter } from "../src/x/filter.ts";
-import { showNotice } from "../src/x/notice.ts";
+import { clearNotice, type NoticeTone, showNotice } from "../src/x/notice.ts";
+import { SERVER_URL } from "../src/core/server.ts";
 import { closeDialog } from "../src/x/dialog.ts";
 import { unsuppressAllPortals } from "../src/x/executor.ts";
 import { X_MATCHES } from "../src/x/selectors.ts";
@@ -73,6 +77,8 @@ export default defineContentScript({
 
     let initialConfig: Promise<unknown> = Promise.resolve();
 
+    const noticeTones = new Map<string, NoticeTone>();
+
     const filter = installFilter({
       enabled: () => enabled,
       match: async (userIds) => {
@@ -110,6 +116,17 @@ export default defineContentScript({
       },
       listName: (listId) => listNames().get(listId) ?? listId,
       blockOnX: (article) => startBlockOnX(article),
+      evidenceUrl: ({ userId, screenName, lists }) => {
+        const localIds = new Set(localCache.map((list) => list.id));
+        if (lists.length === 0 || lists.every((id) => localIds.has(id))) {
+          return null;
+        }
+        const query = screenName ?? userId;
+        if (!query) return null;
+        return `${SERVER_URL}/search?q=${
+          encodeURIComponent(query)
+        }&lang=${localeSignal.value}`;
+      },
       strings: () => ({
         text: t("card.text", { user: "{user}", lists: "{lists}" }),
         textNoHandle: t("card.textNoHandle", { lists: "{lists}" }),
@@ -120,6 +137,11 @@ export default defineContentScript({
         cancel: t("common.cancel"),
         block: t("card.blockOnX"),
         listSeparator: t("card.listSeparator"),
+        compact: t("card.compact", { user: "{user}", lists: "{lists}" }),
+        compactNoHandle: t("card.compactNoHandle", { lists: "{lists}" }),
+        hideAgain: t("card.hideAgain"),
+        moreActions: t("card.moreActions"),
+        viewEvidence: t("card.viewEvidence"),
       }),
     });
 
@@ -131,6 +153,10 @@ export default defineContentScript({
         (await send<ReasonHistoryResponse>({ type: "reasonHistory" }))
           .history,
       submit: async (target, listIds, tweet) => {
+        const remember = (message: string | null, tone: NoticeTone) => {
+          if (message) noticeTones.set(message, tone);
+          return message;
+        };
         try {
           const response = await send<SubmitResponse>({
             type: "submitBlock",
@@ -141,7 +167,10 @@ export default defineContentScript({
             listIds,
           });
           if (response.error) {
-            return t("dialog.submitFailed", { error: response.error });
+            return remember(
+              t("dialog.submitFailed", { error: response.error }),
+              "error",
+            );
           }
           const messages: string[] = [];
           if (response.localCount > 0) {
@@ -152,26 +181,59 @@ export default defineContentScript({
             if (response.pendingCount > 0) {
               messages.push(t("dialog.submitDisabled"));
             }
-            return messages.join(" ") || null;
+            const message = messages.join(" ") || null;
+            const tone: NoticeTone = response.pendingCount > 0
+              ? "warn"
+              : response.localCount > 0
+              ? "success"
+              : "info";
+            return remember(message, tone);
           }
-          const accepted = response.results.filter((item) => item.status === "accepted").length;
-          const duplicate = response.results.filter((item) => item.status === "duplicate").length;
-          if (accepted > 0) messages.push(t("dialog.submitted", { n: accepted }));
+          const accepted = response.results.filter((item) =>
+            item.status === "accepted"
+          ).length;
+          const duplicate = response.results.filter((item) =>
+            item.status === "duplicate"
+          ).length;
+          if (accepted > 0) {
+            messages.push(t("dialog.submitted", { n: accepted }));
+          }
           if (duplicate > 0) messages.push(t("dialog.duplicate"));
-          const queued = response.results.find((item) => item.status === "queued");
+          const queued = response.results.find((item) =>
+            item.status === "queued"
+          );
           if (queued) messages.push(t("dialog.submitQueued"));
-          const rejected = response.results.find((item) => item.status === "rejected");
+          const rejected = response.results.find((item) =>
+            item.status === "rejected"
+          );
           if (rejected) {
-            messages.push(t("dialog.submitFailed", { error: rejected.detail ?? "" }));
+            messages.push(
+              t("dialog.submitFailed", { error: rejected.detail ?? "" }),
+            );
           }
-          return messages.join(" ") || null;
+          const message = messages.join(" ") || null;
+          const tone: NoticeTone = rejected
+            ? "error"
+            : queued
+            ? "warn"
+            : (accepted > 0 || response.localCount > 0)
+            ? "success"
+            : "info";
+          return remember(message, tone);
         } catch (error) {
-          return t("dialog.submitFailed", {
-            error: error instanceof Error ? error.message : String(error),
-          });
+          return remember(
+            t("dialog.submitFailed", {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+            "error",
+          );
         }
       },
-      notify: (_userId, message) => showNotice(message),
+      notify: (_userId, message) => {
+        const tone = noticeTones.get(message) ?? "error";
+        noticeTones.delete(message);
+        showNotice(message, tone);
+      },
     });
 
     const refreshConfig = async () => {
@@ -258,6 +320,7 @@ export default defineContentScript({
     browser.runtime.onMessage.addListener(onMessage);
     ctx.onInvalidated(() => {
       closeDialog();
+      clearNotice();
       unsuppressAllPortals();
       window.dispatchEvent(new Event("xlear:scanner:destroy"));
       clearInterval(listTimer);

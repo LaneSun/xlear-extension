@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   closeDialog,
-  showReasonDialog,
   type DialogList,
+  showReasonDialog,
 } from "../src/x/dialog.ts";
 import {
   dismissNativeDialog,
@@ -11,21 +11,24 @@ import {
   unsuppressAllPortals,
 } from "../src/x/executor.ts";
 import {
+  type BlockInterceptorHandle,
   installBlockMenuInterceptor,
   startBlockOnX,
-  type BlockInterceptorHandle,
 } from "../src/x/blockmenu.ts";
 import {
-  installFilter,
   type FilterDeps,
   type FilterHandle,
+  installFilter,
 } from "../src/x/filter.ts";
 import { ATTR, findOpenMenus } from "../src/x/selectors.ts";
 import { dialogLists } from "../src/x/dialoglists.ts";
+import { clearNotice, showNotice } from "../src/x/notice.ts";
+import { getThemeSubscriberCountForTest } from "../src/x/theme.ts";
 
 const ANTIFLASH_ATTR = "data-xlear-antiflash";
 
-const wait = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const wait = (ms = 0) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 async function waitUntil(
   probe: () => boolean,
@@ -127,6 +130,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeDialog();
+  clearNotice();
   for (const filter of filters.splice(0)) filter.destroy();
   for (const interceptor of interceptors.splice(0)) interceptor.destroy();
   unsuppressAllPortals();
@@ -151,7 +155,12 @@ describe("dialog: non-destructive shell and dynamic actions", () => {
 
     const resultPromise = showReasonDialog({
       screenName: "alice",
-      lists: [{ id: "list", name: "Spam", reason: "Spam reason", isLocal: false }],
+      lists: [{
+        id: "list",
+        name: "Spam",
+        reason: "Spam reason",
+        isLocal: false,
+      }],
       strings: dialogStrings(),
     });
     await wait(0);
@@ -178,7 +187,12 @@ describe("dialog: non-destructive shell and dynamic actions", () => {
   it("renders Block only and resolves blockOnly with zero lists selected", async () => {
     const resultPromise = showReasonDialog({
       screenName: "alice",
-      lists: [{ id: "list", name: "Spam", reason: "Spam reason", isLocal: false }],
+      lists: [{
+        id: "list",
+        name: "Spam",
+        reason: "Spam reason",
+        isLocal: false,
+      }],
       strings: dialogStrings(),
     });
     await wait(0);
@@ -194,7 +208,12 @@ describe("dialog: non-destructive shell and dynamic actions", () => {
   it("switches the primary CTA between report and local labels", async () => {
     const lists: DialogList[] = [
       { id: "local-1", name: "Local", reason: "Local reason", isLocal: true },
-      { id: "remote-1", name: "Remote", reason: "Remote reason", isLocal: false },
+      {
+        id: "remote-1",
+        name: "Remote",
+        reason: "Remote reason",
+        isLocal: false,
+      },
     ];
     const history = { lastUsed: { "local-1": 1 }, lastSelection: ["local-1"] };
     const resultPromise = showReasonDialog({
@@ -207,7 +226,9 @@ describe("dialog: non-destructive shell and dynamic actions", () => {
     await wait(0);
     const shadow = shadowOf(dialogHost());
     const primary = shadow.querySelector<HTMLButtonElement>("button.primary")!;
-    const checkboxes = [...shadow.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    const checkboxes = [
+      ...shadow.querySelectorAll<HTMLInputElement>("input[type=checkbox]"),
+    ];
     expect(primary.disabled).toBe(true);
     expect(primary.textContent).toBe("Block & report");
 
@@ -245,7 +266,9 @@ describe("dialog: non-destructive shell and dynamic actions", () => {
     });
     await wait(0);
     const offlineShadow = shadowOf(dialogHost());
-    const offlinePrimary = offlineShadow.querySelector<HTMLButtonElement>("button.primary")!;
+    const offlinePrimary = offlineShadow.querySelector<HTMLButtonElement>(
+      "button.primary",
+    )!;
     const remote = offlineShadow.querySelectorAll<HTMLInputElement>(
       "input[type=checkbox]",
     )[1]!;
@@ -258,7 +281,12 @@ describe("dialog: non-destructive shell and dynamic actions", () => {
 
   it("resolves cancel on Escape and backdrop clicks", async () => {
     const first = showReasonDialog({
-      lists: [{ id: "list", name: "Spam", reason: "Spam reason", isLocal: false }],
+      lists: [{
+        id: "list",
+        name: "Spam",
+        reason: "Spam reason",
+        isLocal: false,
+      }],
       strings: dialogStrings(),
     });
     await wait(0);
@@ -273,12 +301,96 @@ describe("dialog: non-destructive shell and dynamic actions", () => {
     await expect(first).resolves.toEqual({ kind: "cancel" });
 
     const second = showReasonDialog({
-      lists: [{ id: "list", name: "Spam", reason: "Spam reason", isLocal: false }],
+      lists: [{
+        id: "list",
+        name: "Spam",
+        reason: "Spam reason",
+        isLocal: false,
+      }],
       strings: dialogStrings(),
     });
     await wait(0);
     shadowOf(dialogHost()).querySelector<HTMLElement>(".backdrop")!.click();
     await expect(second).resolves.toEqual({ kind: "cancel" });
+  });
+
+  it("renders the reuse pill outside heading, local badges, and search without losing selections", async () => {
+    const lists: DialogList[] = Array.from({ length: 7 }, (_, index) => ({
+      id: `list-${index}`,
+      name: `List ${index}`,
+      reason: index === 3 ? "Contains special reason" : `Reason ${index}`,
+      isLocal: index === 1,
+    }));
+    const history = { lastUsed: { "list-1": 1 }, lastSelection: ["list-1"] };
+    const resultPromise = showReasonDialog({
+      screenName: "alice",
+      lists,
+      history,
+      strings: dialogStrings({
+        search: "Search lists…",
+        noMatch: "No matching lists",
+        localBadge: "Local",
+      }),
+    });
+    await wait(0);
+    const shadow = shadowOf(dialogHost());
+    const reuse = shadow.querySelector<HTMLButtonElement>(".reuse-pill")!;
+    expect(reuse).not.toBeNull();
+    expect(reuse.classList.contains("reuse")).toBe(true);
+    expect(reuse.textContent).toBe("Use last: List 1");
+    expect(shadow.querySelector("h1")!.contains(reuse)).toBe(false);
+    expect(shadow.querySelector(".heading .reuse")).toBeNull();
+
+    const badges = [...shadow.querySelectorAll<HTMLElement>(".badge-local")];
+    expect(badges.map((badge) => badge.textContent)).toEqual(["Local"]);
+    expect(
+      badges[0]!.closest("li")?.querySelector(".name")?.textContent,
+    ).toBe("List 1");
+
+    const search = shadow.querySelector<HTMLInputElement>(
+      "input.search-input",
+    )!;
+    expect(search).not.toBeNull();
+    expect(search.placeholder).toBe("Search lists…");
+    const checkboxFor = (name: string) => {
+      const row = [...shadow.querySelectorAll<HTMLLIElement>("ul.lists li")]
+        .find((item) => item.querySelector(".name")?.textContent === name)!;
+      return row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    };
+    const second = checkboxFor("List 2");
+    second.checked = true;
+    second.dispatchEvent(new Event("change", { bubbles: true }));
+    const primary = shadow.querySelector<HTMLButtonElement>("button.primary")!;
+    expect(primary.disabled).toBe(false);
+
+    search.value = "special";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    const rows = [...shadow.querySelectorAll<HTMLLIElement>("ul.lists li")];
+    expect(
+      rows.filter((row) => !row.hidden).map((row) =>
+        row.querySelector(".name")?.textContent
+      ),
+    ).toEqual(["List 3"]);
+    expect(shadow.querySelector<HTMLParagraphElement>("p.empty")!.hidden)
+      .toBe(true);
+    expect(second.checked).toBe(true);
+
+    search.value = "zzzz";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    const empty = shadow.querySelector<HTMLParagraphElement>("p.empty")!;
+    expect(empty.hidden).toBe(false);
+    expect(empty.textContent).toBe("No matching lists");
+
+    search.value = "";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(rows.every((row) => !row.hidden)).toBe(true);
+    expect(primary.disabled).toBe(false);
+
+    reuse.click();
+    expect(checkboxFor("List 1").checked).toBe(true);
+    expect(second.checked).toBe(false);
+    closeDialog();
+    await expect(resultPromise).resolves.toEqual({ kind: "cancel" });
   });
 
   it("tags local and server dialog lists", () => {
@@ -307,7 +419,9 @@ describe("executor: targeted portal suppression and cleanup", () => {
     expect(target.style.getPropertyValue("visibility")).toBe("hidden");
     expect(target.style.getPropertyPriority("visibility")).toBe("important");
     expect(target.style.getPropertyValue("pointer-events")).toBe("none");
-    expect(target.style.getPropertyPriority("pointer-events")).toBe("important");
+    expect(target.style.getPropertyPriority("pointer-events")).toBe(
+      "important",
+    );
     expect(sibling.hasAttribute(ATTR.suppressed)).toBe(false);
     expect(sibling.style.visibility).toBe("");
 
@@ -466,9 +580,16 @@ function installFsm(options: {
   };
 
   const posts: HTMLElement[] = [];
-  const addPost = (user: string, name: string, tweet: string, menuText: string) => {
+  const addPost = (
+    user: string,
+    name: string,
+    tweet: string,
+    menuText: string,
+  ) => {
     const post = makePost({ user, name, tweet, caret: "legacy" });
-    const caret = post.querySelector<HTMLButtonElement>('[data-testid="caret"]')!;
+    const caret = post.querySelector<HTMLButtonElement>(
+      '[data-testid="caret"]',
+    )!;
     caret.addEventListener("click", () => menuHandler(menuText));
     posts.push(post);
     return post;
@@ -606,7 +727,8 @@ describe("blockmenu: BlockFlowMachine FSM", () => {
 
   it("ignores sidebar carets and mismatched handles, passes through with no lists, and startBlockOnX bypasses interception", async () => {
     const sidebar = document.createElement("aside");
-    sidebar.innerHTML = '<button data-testid="caret" id="sidebar-caret"></button>';
+    sidebar.innerHTML =
+      '<button data-testid="caret" id="sidebar-caret"></button>';
     document.body.append(sidebar);
     const fixture = installFsm();
     sidebar.querySelector<HTMLButtonElement>("#sidebar-caret")!.click();
@@ -640,7 +762,9 @@ describe("blockmenu: BlockFlowMachine FSM", () => {
       tweet: "101",
       caret: "legacy",
     });
-    const caret = passPost.querySelector<HTMLButtonElement>('[data-testid="caret"]')!;
+    const caret = passPost.querySelector<HTMLButtonElement>(
+      '[data-testid="caret"]',
+    )!;
     caret.addEventListener("click", () => {
       const menu = document.createElement("div");
       menu.setAttribute("role", "menu");
@@ -670,7 +794,8 @@ describe("blockmenu: BlockFlowMachine FSM", () => {
     // startBlockOnX must pass straight through to X's native menu click.
     emptyHandle.destroy();
     const directHandle = installBlockMenuInterceptor({
-      lists: () => [{ id: "list", name: "Spam", reason: "Spam", isLocal: false }],
+      lists:
+        () => [{ id: "list", name: "Spam", reason: "Spam", isLocal: false }],
       submit: vi.fn(async () => null),
     });
     interceptors.push(directHandle);
@@ -720,16 +845,24 @@ function installFilterFixture(
     initialEnabled?: boolean;
     blockedIds?: string[];
     blockedHandles?: Record<string, { lists: string[]; userId?: string }>;
+    listsFor?: (id: string) => string[];
   } = {},
 ): FilterFixture {
-  const active = { value: options.initialEnabled ?? true };
-  const blockedIds = new Set(options.blockedIds ?? []);
-  const blockedHandles = new Map(Object.entries(options.blockedHandles ?? {}));
+  const {
+    listsFor,
+    initialEnabled,
+    blockedIds: initialIds,
+    blockedHandles: initialHandles,
+    ...depsOptions
+  } = options;
+  const active = { value: initialEnabled ?? true };
+  const blockedIds = new Set(initialIds ?? []);
+  const blockedHandles = new Map(Object.entries(initialHandles ?? {}));
   const match = vi.fn(async (ids: string[]) =>
     new Map(
       ids.filter((id) => blockedIds.has(id)).map((id) => [
         id,
-        { lists: ["list-1"] },
+        { lists: listsFor?.(id) ?? ["list-1"] },
       ]),
     )
   );
@@ -761,8 +894,13 @@ function installFilterFixture(
       cancel: "Cancel",
       block: "Block on X",
       listSeparator: ", ",
+      compact: "@{user} · {lists}",
+      compactNoHandle: "Hidden · {lists}",
+      hideAgain: "Hide again",
+      moreActions: "More actions",
+      viewEvidence: "View evidence",
     }),
-    ...options,
+    ...depsOptions,
   });
   filters.push(filter);
   return {
@@ -839,22 +977,25 @@ describe("filter runtime: toggling, dual identity, fallback, breaker, media and 
       authorHit.getAttribute(ATTR.filtered) === "hidden" &&
       retweeterHit.getAttribute(ATTR.filtered) === "hidden"
     );
+    const authorCard = authorHit.querySelector<HTMLElement>(
+      "[data-xlear-card]",
+    )!;
+    expect(authorCard.getAttribute("data-xlear-card")).toBe("101");
     expect(
-      authorHit.querySelector<HTMLElement>("[data-xlear-card]")?.getAttribute(
+      shadowOf(authorCard).querySelector(".xlear-bar")?.getAttribute(
         "data-xlear-card",
       ),
     ).toBe("101");
     expect(
-      authorHit.querySelector(".xlear-text")?.textContent,
-    ).toContain("@alice");
+      shadowOf(authorCard).querySelector(".xlear-text")?.textContent,
+    ).toBe("@alice · list-1");
+    const retweeterCard = retweeterHit.querySelector<HTMLElement>(
+      "[data-xlear-card]",
+    )!;
+    expect(retweeterCard.getAttribute("data-xlear-card")).toBe("202");
     expect(
-      retweeterHit.querySelector<HTMLElement>("[data-xlear-card]")?.getAttribute(
-        "data-xlear-card",
-      ),
-    ).toBe("202");
-    expect(
-      retweeterHit.querySelector(".xlear-text")?.textContent,
-    ).toContain("@carol");
+      shadowOf(retweeterCard).querySelector(".xlear-text")?.textContent,
+    ).toBe("@carol · list-1");
     expect(fixture.countHidden.mock.calls.flat()).toEqual([["101"], ["202"]]);
   });
 
@@ -872,9 +1013,18 @@ describe("filter runtime: toggling, dual identity, fallback, breaker, media and 
     expect(fixture.match).not.toHaveBeenCalled();
     expect(fixture.matchByScreenNames).toHaveBeenCalledWith(["carol"]);
     expect(fixture.countHidden).not.toHaveBeenCalled();
-    const buttons = [...post.querySelectorAll<HTMLButtonElement>(".xlear-actions button")];
+    const overlay = post.querySelector<HTMLElement>(
+      '[data-xlear-overlay="hidden"]',
+    )!;
+    const shadow = shadowOf(overlay);
+    const buttons = [
+      ...shadow.querySelectorAll<HTMLButtonElement>(".xlear-actions button"),
+    ];
     expect(buttons.map((button) => button.textContent)).toEqual(["Show"]);
-    expect(post.querySelector(".xlear-text")?.textContent).toContain("@carol");
+    expect(shadow.querySelector(".xlear-more")).toBeNull();
+    expect(shadow.querySelector(".xlear-text")?.textContent).toBe(
+      "@carol · local-1",
+    );
   });
 
   it("trips the anti-flash circuit breaker on zero extraction and recovers on identity", async () => {
@@ -927,8 +1077,13 @@ describe("filter runtime: toggling, dual identity, fallback, breaker, media and 
     expect(pause).toHaveBeenCalled();
     expect(video.muted).toBe(true);
 
-    post.querySelector<HTMLButtonElement>(".xlear-actions button")!.click();
-    await waitUntil(() => post.querySelector("[data-xlear-overlay]") === null);
+    const overlay = post.querySelector<HTMLElement>(
+      '[data-xlear-overlay="hidden"]',
+    )!;
+    shadowOf(overlay).querySelector<HTMLButtonElement>(".xlear-show")!.click();
+    await waitUntil(() =>
+      post.querySelector('[data-xlear-overlay="hidden"]') === null
+    );
     expect(video.muted).toBe(false);
     expect(fixture.filter.telemetry().hiddenPosts).toBe(0);
   });
@@ -1010,5 +1165,294 @@ describe("filter runtime: toggling, dual identity, fallback, breaker, media and 
     expect(stats.matchedAccounts).toBe(2);
     expect(stats.antiFlash).toBe("active");
     expect(stats.watchdogReleases).toBe(0);
+  });
+});
+
+describe("filter runtime: compact hidden bar, re-hide, floating menu and notices", () => {
+  it("renders the compact Shadow DOM bar, reveals with a re-hide bar, and re-hides immediately", async () => {
+    const fixture = installFilterFixture({ blockedIds: ["11"] });
+    const post = makePost({ user: "11", name: "alice", tweet: "101" });
+    await waitUntil(() =>
+      post.getAttribute(ATTR.filtered) === "hidden" &&
+      post.querySelector('[data-xlear-overlay="hidden"]') !== null
+    );
+    const host = post.querySelector<HTMLElement>(
+      '[data-xlear-overlay="hidden"]',
+    )!;
+    const shadow = shadowOf(host);
+    expect(shadow.querySelector(".xlear-bar")).not.toBeNull();
+    expect(shadow.querySelector(".xlear-text")?.textContent).toBe(
+      "@alice · list-1",
+    );
+    expect(shadow.querySelector(".xlear-text")?.getAttribute("title")).toBe(
+      "@alice · list-1",
+    );
+    expect(shadow.querySelector('svg[class="xlear-icon"]')).not.toBeNull();
+    const show = shadow.querySelector<HTMLButtonElement>(".xlear-show")!;
+    expect(show.textContent).toBe("Show");
+    show.click();
+
+    await waitUntil(() =>
+      post.querySelector('[data-xlear-overlay="hidden"]') === null
+    );
+    expect(post.hasAttribute(ATTR.shown)).toBe(true);
+    const rehide = post.querySelector<HTMLElement>(
+      '[data-xlear-overlay="rehide"]',
+    )!;
+    expect(rehide).not.toBeNull();
+    expect(rehide.hasAttribute("data-xlear-rehide")).toBe(true);
+    expect(post.firstElementChild).toBe(rehide);
+    const rehideShadow = shadowOf(rehide);
+    expect(rehideShadow.querySelector(".xlear-rehide-text")?.textContent).toBe(
+      "@alice · list-1",
+    );
+    const hideAgain = rehideShadow.querySelector<HTMLButtonElement>(
+      ".xlear-rehide-button",
+    )!;
+    expect(hideAgain.textContent).toBe("Hide again");
+    hideAgain.click();
+
+    await waitUntil(() =>
+      post.getAttribute(ATTR.filtered) === "hidden" &&
+      post.querySelector('[data-xlear-overlay="hidden"]') !== null
+    );
+    expect(post.querySelector('[data-xlear-overlay="rehide"]')).toBeNull();
+    expect(post.hasAttribute(ATTR.shown)).toBe(false);
+    expect(fixture.countHidden).toHaveBeenCalledTimes(1);
+  });
+
+  it("cleans up the re-hide bar on pause, node reuse and destroy", async () => {
+    const fixture = installFilterFixture({ blockedIds: ["11", "12"] });
+    const first = makePost({ user: "11", name: "alice", tweet: "101" });
+    const second = makePost({ user: "12", name: "bob", tweet: "102" });
+    await waitUntil(() => first.getAttribute(ATTR.filtered) === "hidden");
+    shadowOf(
+      first.querySelector<HTMLElement>('[data-xlear-overlay="hidden"]')!,
+    ).querySelector<HTMLButtonElement>(".xlear-show")!.click();
+    await waitUntil(() => first.querySelector("[data-xlear-rehide]") !== null);
+    fixture.filter.setEnabled(false);
+    expect(first.querySelector("[data-xlear-rehide]")).toBeNull();
+    fixture.active.value = true;
+    fixture.filter.setEnabled(true);
+    await waitUntil(() => first.getAttribute(ATTR.filtered) === "hidden");
+    shadowOf(
+      first.querySelector<HTMLElement>('[data-xlear-overlay="hidden"]')!,
+    ).querySelector<HTMLButtonElement>(".xlear-show")!.click();
+    await waitUntil(() => first.querySelector("[data-xlear-rehide]") !== null);
+    // Simulate X reusing the article for a different post.
+    first.setAttribute(ATTR.identity, "999|12|bob||");
+    first.removeAttribute(ATTR.decided);
+    await waitUntil(() => first.querySelector("[data-xlear-rehide]") === null);
+    expect(second.querySelector("[data-xlear-rehide]")).toBeNull();
+
+    shadowOf(
+      second.querySelector<HTMLElement>('[data-xlear-overlay="hidden"]')!,
+    ).querySelector<HTMLButtonElement>(".xlear-show")!.click();
+    await waitUntil(() => second.querySelector("[data-xlear-rehide]") !== null);
+    fixture.filter.destroy();
+    expect(second.querySelector("[data-xlear-rehide]")).toBeNull();
+  });
+
+  it("opens the floating card menu with online evidence and closes on Escape, outside click and destroy", async () => {
+    const fixture = installFilterFixture({
+      blockedIds: ["11"],
+      listsFor: () => ["online-1"],
+      evidenceUrl: ({ screenName, userId, lists }) => {
+        if (!lists.some((id) => id !== "local-1")) return null;
+        const query = screenName ?? userId;
+        return query
+          ? `https://xlear.lanesun.deno.net/search?q=${
+            encodeURIComponent(query)
+          }&lang=en`
+          : null;
+      },
+    });
+    const post = makePost({
+      user: "11",
+      name: "alice",
+      tweet: "101",
+      caret: "legacy",
+    });
+    await waitUntil(() => post.getAttribute(ATTR.filtered) === "hidden");
+    const overlay = post.querySelector<HTMLElement>(
+      '[data-xlear-overlay="hidden"]',
+    )!;
+    const more = shadowOf(overlay).querySelector<HTMLButtonElement>(
+      ".xlear-more",
+    )!;
+    expect(more).not.toBeNull();
+    expect(more.getAttribute("aria-label")).toBe("More actions");
+    expect(more.getAttribute("aria-haspopup")).toBe("menu");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    more.click();
+
+    let menuHost = document.getElementById("xlear-card-menu-host");
+    expect(menuHost).not.toBeNull();
+    expect(menuHost!.parentElement).toBe(document.body);
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    const items = [
+      ...shadowOf(menuHost!).querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ];
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Never hide again",
+      "Block on X",
+      "View evidence",
+    ]);
+    const evidence = items[2] as HTMLAnchorElement;
+    expect(evidence.tagName).toBe("A");
+    expect(evidence.getAttribute("href")).toBe(
+      "https://xlear.lanesun.deno.net/search?q=alice&lang=en",
+    );
+    expect(evidence.getAttribute("target")).toBe("_blank");
+    expect(evidence.getAttribute("rel")).toBe("noreferrer");
+
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(document.getElementById("xlear-card-menu-host")).toBeNull();
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+
+    more.click();
+    menuHost = document.getElementById("xlear-card-menu-host");
+    expect(menuHost).not.toBeNull();
+    document.body.click();
+    expect(document.getElementById("xlear-card-menu-host")).toBeNull();
+
+    more.click();
+    expect(document.getElementById("xlear-card-menu-host")).not.toBeNull();
+    fixture.filter.destroy();
+    expect(document.getElementById("xlear-card-menu-host")).toBeNull();
+  });
+
+  it("omits View evidence for local-only lists and only offers never-hide without a caret", async () => {
+    const localFixture = installFilterFixture({
+      blockedIds: ["21"],
+      listsFor: () => ["local-1"],
+      evidenceUrl: ({ lists }) => {
+        if (lists.length === 0 || lists.every((id) => id === "local-1")) {
+          return null;
+        }
+        return "https://xlear.lanesun.deno.net/search?q=bob&lang=en";
+      },
+    });
+    const localPost = makePost({
+      user: "21",
+      name: "bob",
+      tweet: "201",
+      caret: "legacy",
+    });
+    await waitUntil(() => localPost.getAttribute(ATTR.filtered) === "hidden");
+    const localMore = shadowOf(
+      localPost.querySelector<HTMLElement>('[data-xlear-overlay="hidden"]')!,
+    ).querySelector<HTMLButtonElement>(".xlear-more")!;
+    localMore.click();
+    const localMenu = shadowOf(
+      document.getElementById("xlear-card-menu-host")!,
+    );
+    const localItems = [
+      ...localMenu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ];
+    expect(localItems.map((item) => item.textContent)).toEqual([
+      "Never hide again",
+      "Block on X",
+    ]);
+    expect(localMenu.querySelector('a[role="menuitem"]')).toBeNull();
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+    const noCaretFixture = installFilterFixture({
+      blockedIds: ["22"],
+      evidenceUrl: () => null,
+    });
+    const noCaretPost = makePost({
+      user: "22",
+      name: "carol",
+      tweet: "202",
+      caret: "none",
+    });
+    await waitUntil(() => noCaretPost.getAttribute(ATTR.filtered) === "hidden");
+    const noCaretMore = shadowOf(
+      noCaretPost.querySelector<HTMLElement>('[data-xlear-overlay="hidden"]')!,
+    ).querySelector<HTMLButtonElement>(".xlear-more")!;
+    noCaretMore.click();
+    const noCaretItems = [
+      ...shadowOf(document.getElementById("xlear-card-menu-host")!)
+        .querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ];
+    expect(noCaretItems.map((item) => item.textContent)).toEqual([
+      "Never hide again",
+    ]);
+    expect(noCaretFixture.match).toHaveBeenCalled();
+    expect(localFixture.match).toHaveBeenCalled();
+  });
+});
+
+describe("notice: live-theme toast tones and cleanup", () => {
+  it("renders status toasts for success and alert toasts for error with tone durations", () => {
+    vi.useFakeTimers();
+    showNotice("Saved locally", "success");
+    const host = document.getElementById("xlear-notice-host")!;
+    const shadow = shadowOf(host);
+    const box = shadow.querySelector<HTMLElement>(".notice")!;
+    expect(box.getAttribute("role")).toBe("status");
+    expect(box.getAttribute("aria-live")).toBe("polite");
+    expect(box.classList.contains("tone-success")).toBe(true);
+    expect(box.textContent).toContain("Saved locally");
+    expect(box.querySelector("svg")).not.toBeNull();
+    expect(getThemeSubscriberCountForTest()).toBe(1);
+    vi.advanceTimersByTime(3_499);
+    expect(document.getElementById("xlear-notice-host")).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(document.getElementById("xlear-notice-host")).toBeNull();
+    expect(getThemeSubscriberCountForTest()).toBe(0);
+
+    showNotice("Something broke", "error");
+    const errorBox = shadowOf(
+      document.getElementById("xlear-notice-host")!,
+    ).querySelector<HTMLElement>(".notice")!;
+    expect(errorBox.getAttribute("role")).toBe("alert");
+    expect(errorBox.getAttribute("aria-live")).toBe("assertive");
+    expect(errorBox.classList.contains("tone-error")).toBe(true);
+    expect(getThemeSubscriberCountForTest()).toBe(1);
+    vi.advanceTimersByTime(7_999);
+    expect(document.getElementById("xlear-notice-host")).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(document.getElementById("xlear-notice-host")).toBeNull();
+    expect(getThemeSubscriberCountForTest()).toBe(0);
+  });
+
+  it("pauses auto-dismiss while hovered or focused and clears the ThemeStore subscriber", () => {
+    vi.useFakeTimers();
+    showNotice("Hover me", "info");
+    const host = document.getElementById("xlear-notice-host")!;
+    const box = shadowOf(host).querySelector<HTMLElement>(".notice")!;
+    expect(box.getAttribute("role")).toBe("status");
+    expect(getThemeSubscriberCountForTest()).toBe(1);
+    vi.advanceTimersByTime(2_000);
+    box.dispatchEvent(new MouseEvent("mouseenter"));
+    vi.advanceTimersByTime(10_000);
+    expect(document.getElementById("xlear-notice-host")).not.toBeNull();
+    box.dispatchEvent(new MouseEvent("mouseleave"));
+    vi.advanceTimersByTime(2_999);
+    expect(document.getElementById("xlear-notice-host")).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(document.getElementById("xlear-notice-host")).toBeNull();
+    expect(getThemeSubscriberCountForTest()).toBe(0);
+
+    showNotice("Clear me", "warn");
+    expect(document.getElementById("xlear-notice-host")).not.toBeNull();
+    expect(getThemeSubscriberCountForTest()).toBe(1);
+    clearNotice();
+    expect(document.getElementById("xlear-notice-host")).toBeNull();
+    expect(getThemeSubscriberCountForTest()).toBe(0);
   });
 });

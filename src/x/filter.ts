@@ -4,7 +4,6 @@ import {
   observeTheme,
   readTheme,
   themeVariables,
-  X_FONT_STACK,
   type XTheme,
 } from "./theme.ts";
 import {
@@ -52,6 +51,11 @@ export interface FilterDeps {
   allow: (userId: string, screenName?: string) => Promise<void>;
   countHidden: (userIds: readonly string[]) => void;
   blockOnX: (article: Element) => Promise<string | null>;
+  evidenceUrl?: (target: {
+    userId?: string;
+    screenName?: string;
+    lists: string[];
+  }) => string | null;
   listName: (listId: string) => string;
   strings: () => {
     text: string;
@@ -63,6 +67,11 @@ export interface FilterDeps {
     cancel: string;
     block: string;
     listSeparator: string;
+    compact: string;
+    compactNoHandle: string;
+    hideAgain: string;
+    moreActions: string;
+    viewEvidence: string;
   };
 }
 
@@ -88,7 +97,7 @@ function ensureStyle(): void {
       overflow: hidden !important;
       box-sizing: border-box !important;
       min-height: 0 !important;
-      height: var(${HEIGHT}, 100px) !important;
+      height: var(${HEIGHT}, 40px) !important;
       max-height: none !important;
     }
     /* 移动 X 的头像/媒体带独立 z-index；整个原始子树透明，避免穿透遮罩。 */
@@ -96,34 +105,209 @@ function ensureStyle(): void {
       opacity: 0 !important;
       pointer-events: none !important;
     }
-    [data-xlear-overlay] {
+    /* 只有隐藏占位覆盖层绝对定位；用户点「显示」后的重新隐藏条自然排在帖子顶部。 */
+    [data-xlear-overlay="hidden"] {
       position: absolute; inset: 0; z-index: 1;
       background: var(--xlear-bg, Canvas); color: var(--xlear-muted);
     }
-    .xlear-placeholder {
-      display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px;
-      box-sizing: border-box; width: 100%; padding: 4px 12px;
-      font: 15px/20px ${X_FONT_STACK};
-    }
-    .xlear-placeholder .xlear-text {
-      flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; padding: 8px 0;
-    }
-    .xlear-placeholder .xlear-actions { display: flex; flex-wrap: wrap; gap: 0 8px; }
-    .xlear-placeholder button {
-      min-height: 44px; max-width: 100%; padding: 8px 4px; border: 0; border-radius: 8px;
-      background: transparent; color: var(--xlear-accent, #1d9bf0);
-      font: inherit; font-weight: 700; cursor: pointer; touch-action: manipulation;
-      overflow-wrap: anywhere;
-    }
-    .xlear-placeholder button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
-    .xlear-placeholder button:disabled { opacity: .5; cursor: wait; }
-    .xlear-placeholder .xlear-error { flex-basis: 100%; color: var(--xlear-danger); overflow-wrap: anywhere; }
-    @media (max-width: 600px) {
-      .xlear-placeholder .xlear-text { flex-basis: 100%; }
-      .xlear-placeholder .xlear-actions { width: 100%; justify-content: space-between; }
-    }
   `;
   (document.head ?? document.documentElement).append(style);
+}
+
+const CARD_CSS = `
+  :host { all: initial; display: block; }
+  .xlear-root {
+    box-sizing: border-box;
+    width: 100%;
+    font: 13px/18px var(--xl-font);
+    color: var(--xl-muted);
+    background: var(--xl-bg);
+    color-scheme: var(--xl-color-scheme);
+  }
+  .xlear-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 38px;
+    padding: 3px 12px;
+    box-sizing: border-box;
+    font: 13px/18px var(--xl-font);
+    background: var(--xl-bg);
+    color: var(--xl-muted);
+    border-bottom: 1px solid var(--xl-border-subtle);
+  }
+  .xlear-icon { flex: none; opacity: 0.75; display: inline-flex; align-items: center; }
+  .xlear-text {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .xlear-actions { flex: none; display: flex; align-items: center; gap: 4px; }
+  .xlear-actions button {
+    border: 0;
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .xlear-actions button:focus-visible { outline: 2px solid var(--xl-accent); outline-offset: 2px; }
+  .xlear-actions button:disabled { opacity: 0.5; cursor: wait; }
+  .xlear-show {
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    font-weight: 700;
+    color: var(--xl-accent);
+  }
+  .xlear-more {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 9999px;
+    color: var(--xl-muted);
+  }
+  .xlear-show:hover, .xlear-more:hover { background: var(--xl-panel); }
+  .xlear-error {
+    display: block;
+    padding: 4px 12px 6px;
+    font: 13px/18px var(--xl-font);
+    color: var(--xl-danger);
+    overflow-wrap: anywhere;
+  }
+  .xlear-error:empty { display: none; }
+  @media (pointer: coarse) {
+    .xlear-show { min-height: 40px; min-width: 44px; }
+    .xlear-more { min-width: 44px; height: 40px; }
+  }
+`;
+
+const REHIDE_CSS = `
+  :host { all: initial; display: block; }
+  .xlear-rehide-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
+    padding: 2px 12px;
+    box-sizing: border-box;
+    font: 12px/16px var(--xl-font);
+    background: var(--xl-panel);
+    color: var(--xl-muted);
+    color-scheme: var(--xl-color-scheme);
+    border-bottom: 1px solid var(--xl-border-subtle);
+  }
+  .xlear-rehide-icon { flex: none; opacity: 0.75; display: inline-flex; align-items: center; }
+  .xlear-rehide-text {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .xlear-rehide-button {
+    flex: none;
+    min-height: 26px;
+    padding: 2px 10px;
+    border: 1px solid var(--xl-border-control);
+    border-radius: 9999px;
+    background: transparent;
+    color: var(--xl-accent);
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .xlear-rehide-button:focus-visible { outline: 2px solid var(--xl-accent); outline-offset: 2px; }
+  @media (pointer: coarse) {
+    .xlear-rehide-button { min-height: 32px; min-width: 44px; }
+  }
+`;
+
+const MENU_CSS = `
+  :host { all: initial; }
+  .card-menu {
+    display: flex;
+    flex-direction: column;
+    min-width: 180px;
+    max-width: min(260px, calc(100vw - 16px));
+    padding: 6px;
+    box-sizing: border-box;
+    border: 1px solid var(--xl-border-control);
+    border-radius: 14px;
+    background: var(--xl-panel);
+    color: var(--xl-text);
+    color-scheme: var(--xl-color-scheme);
+    font: 14px/20px var(--xl-font);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  }
+  .menu-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 40px;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+    touch-action: manipulation;
+    overflow-wrap: anywhere;
+  }
+  .menu-item:hover, .menu-item:focus-visible { background: var(--xl-elevated); }
+  .menu-item:focus-visible { outline: 2px solid var(--xl-accent); outline-offset: -2px; }
+`;
+
+function svgIcon(
+  kind: "eyeOff" | "ellipsis",
+  size: number,
+  className: string,
+): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", className);
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+  if (kind === "eyeOff") {
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    const paths = [
+      "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49",
+      "M14.084 14.158a3 3 0 0 1-4.242-4.242",
+      "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143",
+      "m2 2 20 20",
+    ];
+    for (const d of paths) {
+      const node = document.createElementNS(ns, "path");
+      node.setAttribute("d", d);
+      svg.append(node);
+    }
+  } else {
+    svg.setAttribute("fill", "currentColor");
+    svg.setAttribute("stroke", "none");
+    for (const cx of [5, 12, 19]) {
+      const node = document.createElementNS(ns, "circle");
+      node.setAttribute("cx", String(cx));
+      node.setAttribute("cy", "12");
+      node.setAttribute("r", "1.6");
+      svg.append(node);
+    }
+  }
+  return svg;
 }
 
 interface HiddenMediaState {
@@ -135,11 +319,20 @@ interface HiddenState {
   identity: string | null;
   signature: string;
   overlay: HTMLElement;
-  card: HTMLElement;
+  bar: HTMLElement;
+  error: HTMLElement;
   cell: HTMLElement | null;
   matchedAccount: string;
   children: Map<Element, { aria: string | null; inert: boolean }>;
   media: HiddenMediaState[];
+}
+
+interface CardMenuState {
+  host: HTMLElement;
+  article: Element;
+  trigger: HTMLElement;
+  cleanup: () => void;
+  applyTheme: (theme: XTheme) => void;
 }
 
 const POST_CANDIDATES = 'article, [data-testid="tweet"]';
@@ -149,13 +342,19 @@ function postElements(root: ParentNode = document): Element[] {
 }
 
 function closestPost(node: Element | null): Element | null {
-  for (let current: Element | null = node; current; current = current.parentElement) {
+  for (
+    let current: Element | null = node;
+    current;
+    current = current.parentElement
+  ) {
     if (isPostContainer(current)) return current;
   }
   return null;
 }
 
-function normalizedHandle(value: string | null | undefined): string | undefined {
+function normalizedHandle(
+  value: string | null | undefined,
+): string | undefined {
   if (!value) return undefined;
   const normalized = value.trim().replace(/^@+/, "").toLowerCase();
   return normalized.length > 0 ? normalized : undefined;
@@ -163,8 +362,14 @@ function normalizedHandle(value: string | null | undefined): string | undefined 
 
 export function installFilter(deps: FilterDeps): FilterHandle {
   const hidden = new Map<Element, HiddenState>();
+  const rehideBars = new Map<Element, HTMLElement>();
+  const observedBars = new Map<Element, Element>();
+  let cardMenu: CardMenuState | null = null;
   const idCache = new Map<string, MatchInfo | null>();
-  const handleCache = new Map<string, (MatchInfo & { userId?: string }) | null>();
+  const handleCache = new Map<
+    string,
+    (MatchInfo & { userId?: string }) | null
+  >();
   const pendingIds = new Set<string>();
   const pendingHandles = new Set<string>();
   const inFlightIds = new Set<string>();
@@ -212,7 +417,10 @@ export function installFilter(deps: FilterDeps): FilterHandle {
       const position = getComputedStyle(node).position;
       if (position !== "fixed" && position !== "sticky") return;
       const rect = node.getBoundingClientRect();
-      if (rect.top <= 4 && rect.bottom > 0 && rect.bottom <= 160 && rect.bottom > max) {
+      if (
+        rect.top <= 4 && rect.bottom > 0 && rect.bottom <= 160 &&
+        rect.bottom > max
+      ) {
         max = rect.bottom;
       }
     };
@@ -227,14 +435,17 @@ export function installFilter(deps: FilterDeps): FilterHandle {
   const captureAnchor = (changed: Element) => {
     // 新挂载或复用的帖子由 X 的路由/虚拟列表负责定位；只锚定已经显示过的帖子变化。
     if (
-      !activeEnabled || !changed.hasAttribute(ATTR.decided) || viewportAnchor || stopped ||
+      !activeEnabled || !changed.hasAttribute(ATTR.decided) || viewportAnchor ||
+      stopped ||
       document.hidden || window.scrollY === 0
     ) return;
     const headerBottom = measureHeaderBottom();
     const visible = postElements().map((article) => ({
       article,
       rect: article.getBoundingClientRect(),
-    })).filter(({ rect }) => rect.bottom > headerBottom && rect.top < innerHeight)
+    })).filter(({ rect }) =>
+      rect.bottom > headerBottom && rect.top < innerHeight
+    )
       .sort((a, b) => a.rect.top - b.rect.top);
     // 部分露出的帖子也算当前阅读位置，否则点击「显示」会被滚到展开内容的末尾。
     const candidate = visible[0];
@@ -259,16 +470,196 @@ export function installFilter(deps: FilterDeps): FilterHandle {
           saved.article.getAttribute(ATTR.identity) !== saved.identity
         ) return;
         const delta = saved.article.getBoundingClientRect().top - saved.top;
-        if (Math.abs(delta) > 0.5) window.scrollBy({ top: delta, behavior: "instant" });
+        if (Math.abs(delta) > 0.5) {
+          window.scrollBy({ top: delta, behavior: "instant" });
+        }
       });
     });
   };
 
+  function closeCardMenu(): void {
+    if (!cardMenu) return;
+    const current = cardMenu;
+    cardMenu = null;
+    current.cleanup();
+    current.host.remove();
+    if (current.trigger.isConnected) {
+      current.trigger.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  function openCardMenu(options: {
+    article: Element;
+    trigger: HTMLElement;
+    userId?: string;
+    canBlock: boolean;
+    evidenceHref: string | null;
+    strings: ReturnType<FilterDeps["strings"]>;
+    onNeverHide: () => Promise<void>;
+    onBlockOnX: () => Promise<void>;
+  }): void {
+    closeCardMenu();
+    const host = document.createElement("div");
+    host.id = "xlear-card-menu-host";
+    const shadow = host.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    const applyTheme = (theme: XTheme) => {
+      style.textContent = `:host { ${themeVariables(theme)} }${MENU_CSS}`;
+    };
+    applyTheme(currentTheme);
+    const menu = document.createElement("div");
+    menu.className = "card-menu";
+    menu.setAttribute("role", "menu");
+    const addButton = (label: string, action: () => Promise<void>) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "menu-item";
+      item.setAttribute("role", "menuitem");
+      item.textContent = label;
+      item.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        closeCardMenu();
+        void Promise.resolve().then(action).catch(() => {});
+      });
+      menu.append(item);
+    };
+    if (options.userId) {
+      addButton(options.strings.neverHide, options.onNeverHide);
+    }
+    if (options.canBlock) addButton(options.strings.block, options.onBlockOnX);
+    if (options.evidenceHref) {
+      const link = document.createElement("a");
+      link.className = "menu-item";
+      link.setAttribute("role", "menuitem");
+      link.setAttribute("href", options.evidenceHref);
+      link.setAttribute("target", "_blank");
+      link.setAttribute("rel", "noreferrer");
+      link.textContent = options.strings.viewEvidence;
+      link.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeCardMenu();
+      });
+      menu.append(link);
+    }
+    shadow.append(style, menu);
+    host.style.position = "fixed";
+    host.style.zIndex = "2147482999";
+    host.style.left = "0px";
+    host.style.top = "0px";
+    host.addEventListener("click", (event) => event.stopPropagation());
+    host.addEventListener("pointerdown", (event) => event.stopPropagation());
+    document.body.append(host);
+
+    const rect = options.trigger.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const itemCount = menu.children.length || 1;
+    const menuWidth = menuRect.width || 200;
+    const menuHeight = menuRect.height || itemCount * 40 + 12;
+    const viewportWidth = window.innerWidth || 1024;
+    const viewportHeight = window.innerHeight || 768;
+    const preferredLeft = rect.right > 0 ? rect.right - menuWidth : rect.left;
+    const left = Math.min(
+      Math.max(8, preferredLeft),
+      Math.max(8, viewportWidth - menuWidth - 8),
+    );
+    let top = rect.bottom + 4;
+    if (top + menuHeight > viewportHeight - 8) {
+      top = Math.max(8, rect.top - menuHeight - 4);
+    }
+    host.style.left = `${left}px`;
+    host.style.top = `${top}px`;
+
+    const outside = (event: Event) => {
+      const path = typeof event.composedPath === "function"
+        ? event.composedPath()
+        : [];
+      if (path.includes(host) || path.includes(options.trigger)) return;
+      closeCardMenu();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeCardMenu();
+    };
+    const onScroll = () => closeCardMenu();
+    const onResize = () => closeCardMenu();
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("click", outside, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
+    options.trigger.setAttribute("aria-expanded", "true");
+    cardMenu = {
+      host,
+      article: options.article,
+      trigger: options.trigger,
+      cleanup: () => {
+        document.removeEventListener("pointerdown", outside, true);
+        document.removeEventListener("click", outside, true);
+        document.removeEventListener("keydown", onKey, true);
+        window.removeEventListener("scroll", onScroll, true);
+        window.removeEventListener("resize", onResize);
+      },
+      applyTheme,
+    };
+  }
+
+  function removeRehide(article: Element): void {
+    const host = rehideBars.get(article);
+    if (!host) return;
+    rehideBars.delete(article);
+    host.remove();
+  }
+
+  function mountRehideBar(article: Element, text: string): void {
+    removeRehide(article);
+    if (!article.isConnected) return;
+    const strings = deps.strings();
+    const host = document.createElement("div");
+    host.setAttribute("data-xlear-overlay", "rehide");
+    host.setAttribute("data-xlear-rehide", "");
+    host.setAttribute(
+      "data-xlear-rehide-identity",
+      article.getAttribute(ATTR.identity) ?? "",
+    );
+    host.style.cssText = themeVariables(currentTheme);
+    host.addEventListener("click", (event) => event.stopPropagation());
+    const shadow = host.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = REHIDE_CSS;
+    const bar = document.createElement("div");
+    bar.className = "xlear-rehide-bar";
+    const icon = svgIcon("eyeOff", 14, "xlear-rehide-icon");
+    const label = document.createElement("span");
+    label.className = "xlear-rehide-text";
+    label.textContent = text;
+    label.title = text;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "xlear-rehide-button";
+    button.textContent = strings.hideAgain;
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      removeRehide(article);
+      article.removeAttribute(ATTR.shown);
+      collect(article);
+    });
+    bar.append(icon, label, button);
+    shadow.append(style, bar);
+    article.prepend(host);
+    rehideBars.set(article, host);
+  }
+
   const release = (article: Element) => {
+    if (cardMenu && cardMenu.article === article) closeCardMenu();
     const state = hidden.get(article);
     if (state) {
       if (article.isConnected) captureAnchor(article);
-      resize?.unobserve(state.card);
+      resize?.unobserve(state.bar);
+      observedBars.delete(state.bar);
       state.overlay.remove();
       for (const [child, old] of state.children) {
         if (old.aria === null) child.removeAttribute("aria-hidden");
@@ -281,7 +672,8 @@ export function installFilter(deps: FilterDeps): FilterHandle {
       const marker = state.cell?.getAttribute(CELL_HIDDEN_ATTR);
       if (
         state.cell && marker !== null &&
-        (marker === state.matchedAccount || postElements(state.cell).length <= 1)
+        (marker === state.matchedAccount ||
+          postElements(state.cell).length <= 1)
       ) {
         state.cell.removeAttribute(CELL_HIDDEN_ATTR);
         state.cell.style.removeProperty(HEIGHT);
@@ -294,7 +686,12 @@ export function installFilter(deps: FilterDeps): FilterHandle {
 
   const measure = (article: Element, state: HiddenState) => {
     if (!article.isConnected) return;
-    const height = `${Math.ceil(state.card.getBoundingClientRect().height)}px`;
+    const measured = Math.ceil(
+      state.bar.getBoundingClientRect().height +
+        state.error.getBoundingClientRect().height,
+    );
+    if (measured <= 0) return;
+    const height = `${measured}px`;
     const node = article as HTMLElement;
     if (node.style.getPropertyValue(HEIGHT) !== height) {
       if (node.style.getPropertyValue(HEIGHT)) captureAnchor(article);
@@ -306,7 +703,9 @@ export function installFilter(deps: FilterDeps): FilterHandle {
   };
 
   const trackMedia = (article: Element, state: HiddenState) => {
-    for (const media of article.querySelectorAll<HTMLMediaElement>("video, audio")) {
+    for (
+      const media of article.querySelectorAll<HTMLMediaElement>("video, audio")
+    ) {
       if (!state.media.some((entry) => entry.element === media)) {
         state.media.push({ element: media, muted: media.muted });
       }
@@ -329,6 +728,11 @@ export function installFilter(deps: FilterDeps): FilterHandle {
     const strings = deps.strings();
     const names = info.lists.map(deps.listName).join(strings.listSeparator);
     const canBlock = findPostCaret(article) !== null;
+    const evidenceHref = deps.evidenceUrl?.({
+      userId,
+      screenName,
+      lists: info.lists,
+    }) ?? null;
     const signature = JSON.stringify([
       article.getAttribute(ATTR.identity),
       names,
@@ -336,6 +740,7 @@ export function installFilter(deps: FilterDeps): FilterHandle {
       canBlock,
       userId ?? "",
       screenName ?? "",
+      evidenceHref ?? "",
     ]);
     let state = hidden.get(article);
     if (
@@ -348,86 +753,144 @@ export function installFilter(deps: FilterDeps): FilterHandle {
     if (!state) {
       captureAnchor(article);
       const overlay = document.createElement("div");
-      overlay.setAttribute("data-xlear-overlay", "");
-      const card = document.createElement("div");
-      card.className = "xlear-placeholder";
-      if (userId) card.setAttribute("data-xlear-card", userId);
+      overlay.setAttribute("data-xlear-overlay", "hidden");
+      if (userId) overlay.setAttribute("data-xlear-card", userId);
+      const shadow = overlay.attachShadow({ mode: "open" });
+      const style = document.createElement("style");
+      style.textContent = CARD_CSS;
+      const root = document.createElement("div");
+      root.className = "xlear-root";
+      const bar = document.createElement("div");
+      bar.className = "xlear-bar";
+      if (userId) bar.setAttribute("data-xlear-card", userId);
+      const icon = svgIcon("eyeOff", 15, "xlear-icon");
+      const fullText = (screenName ? strings.compact : strings.compactNoHandle)
+        .replaceAll("{user}", screenName ?? "")
+        .replaceAll("{lists}", names);
       const label = document.createElement("span");
       label.className = "xlear-text";
-      label.textContent = (screenName ? strings.text : strings.textNoHandle)
-        .replaceAll("{user}", screenName ?? "").replaceAll("{lists}", names);
+      label.textContent = fullText;
+      label.title = fullText;
       const actions = document.createElement("div");
       actions.className = "xlear-actions";
-      const error = document.createElement("span");
+      const error = document.createElement("div");
       error.className = "xlear-error";
       error.setAttribute("role", "status");
-      const current = () => article.isConnected && hidden.get(article)?.overlay === overlay;
-      const button = (label: string, action: () => Promise<void> | void) => {
-        const node = document.createElement("button");
-        node.type = "button";
-        node.textContent = label;
-        node.addEventListener("click", (event) => {
+      error.setAttribute("aria-live", "polite");
+      const current = () =>
+        article.isConnected && hidden.get(article)?.overlay === overlay;
+      const setError = (message: string) => {
+        error.textContent = message;
+        const latest = hidden.get(article);
+        if (latest && latest.overlay === overlay) measure(article, latest);
+      };
+
+      const showButton = document.createElement("button");
+      showButton.type = "button";
+      showButton.className = "xlear-show";
+      showButton.textContent = strings.show;
+      showButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!current()) return;
+        article.setAttribute(ATTR.shown, "1");
+        release(article);
+        mountRehideBar(article, fullText);
+      });
+      actions.append(showButton);
+
+      const hasMenu = Boolean(userId) || canBlock || evidenceHref !== null;
+      if (hasMenu) {
+        const moreButton = document.createElement("button");
+        moreButton.type = "button";
+        moreButton.className = "xlear-more";
+        moreButton.setAttribute("aria-label", strings.moreActions);
+        moreButton.setAttribute("aria-haspopup", "menu");
+        moreButton.setAttribute("aria-expanded", "false");
+        moreButton.title = strings.moreActions;
+        moreButton.append(svgIcon("ellipsis", 16, "xlear-more-icon"));
+        moreButton.addEventListener("click", (event) => {
           event.preventDefault();
           event.stopPropagation();
           if (!current()) return;
-          node.disabled = true;
-          error.textContent = "";
-          void Promise.resolve().then(action).catch((reason: unknown) => {
-            error.textContent = reason instanceof Error ? reason.message : String(reason);
-          }).finally(() => {
-            node.disabled = false;
-          });
-        });
-        actions.append(node);
-      };
-      button(strings.show, () => {
-        article.setAttribute("data-xlear-shown", "1");
-        release(article);
-      });
-      if (userId) {
-        button(strings.neverHide, async () => {
-          const confirmed = await showConfirmDialog({
-            screenName,
-            strings: {
-              title: strings.neverHideConfirm,
-              ariaLabel: strings.neverHideConfirm,
-              confirm: strings.neverHideConfirmAction,
-              cancel: strings.cancel,
+          if (cardMenu?.trigger === moreButton) {
+            closeCardMenu();
+            return;
+          }
+          openCardMenu({
+            article,
+            trigger: moreButton,
+            userId,
+            canBlock,
+            evidenceHref,
+            strings,
+            onNeverHide: async () => {
+              try {
+                const confirmed = await showConfirmDialog({
+                  screenName,
+                  strings: {
+                    title: strings.neverHideConfirm,
+                    ariaLabel: strings.neverHideConfirm,
+                    confirm: strings.neverHideConfirmAction,
+                    cancel: strings.cancel,
+                  },
+                });
+                if (!confirmed || !current() || !userId) return;
+                await deps.allow(userId, screenName);
+                generation++;
+                inFlightIds.clear();
+                inFlightHandles.clear();
+                pendingIds.delete(userId);
+                idCache.set(userId, null);
+                for (const [handle, hit] of handleCache) {
+                  if (hit?.userId === userId) handleCache.set(handle, null);
+                }
+                for (const tweet of postElements()) {
+                  const authorId = tweet.getAttribute(ATTR.user);
+                  const retweeterId = tweet.getAttribute(ATTR.retweeter);
+                  if (authorId === userId || retweeterId === userId) {
+                    removeRehide(tweet);
+                    tweet.removeAttribute(ATTR.shown);
+                    release(tweet);
+                  } else if (
+                    screenName && (
+                      normalizedHandle(tweet.getAttribute(ATTR.name)) ===
+                        normalizedHandle(screenName) ||
+                      normalizedHandle(
+                          tweet.getAttribute(ATTR.retweeterName),
+                        ) ===
+                        normalizedHandle(screenName)
+                    )
+                  ) {
+                    removeRehide(tweet);
+                    tweet.removeAttribute(ATTR.shown);
+                    release(tweet);
+                  }
+                }
+              } catch (reason) {
+                setError(
+                  reason instanceof Error ? reason.message : String(reason),
+                );
+              }
+            },
+            onBlockOnX: async () => {
+              try {
+                const message = await deps.blockOnX(article);
+                if (message) setError(message);
+              } catch (reason) {
+                setError(
+                  reason instanceof Error ? reason.message : String(reason),
+                );
+              }
             },
           });
-          if (!confirmed || !current() || !userId) return;
-          await deps.allow(userId, screenName);
-          generation++;
-          inFlightIds.clear();
-          inFlightHandles.clear();
-          pendingIds.delete(userId);
-          idCache.set(userId, null);
-          for (const [handle, hit] of handleCache) {
-            if (hit?.userId === userId) handleCache.set(handle, null);
-          }
-          for (const tweet of postElements()) {
-            const authorId = tweet.getAttribute(ATTR.user);
-            const retweeterId = tweet.getAttribute(ATTR.retweeter);
-            if (authorId === userId || retweeterId === userId) release(tweet);
-            else if (
-              screenName && (
-                normalizedHandle(tweet.getAttribute(ATTR.name)) ===
-                  normalizedHandle(screenName) ||
-                normalizedHandle(tweet.getAttribute(ATTR.retweeterName)) ===
-                  normalizedHandle(screenName)
-              )
-            ) release(tweet);
-          }
         });
+        actions.append(moreButton);
       }
-      if (canBlock) {
-        button(strings.block, async () => {
-          const message = await deps.blockOnX(article);
-          if (message) error.textContent = message;
-        });
-      }
-      card.append(label, actions, error);
-      overlay.append(card);
+
+      bar.append(icon, label, actions);
+      root.append(bar, error);
+      shadow.append(style, root);
       // 点击占位卡片不应冒泡到 X 的整条帖子导航处理器。
       overlay.addEventListener("click", (event) => event.stopPropagation());
       article.append(overlay);
@@ -435,14 +898,16 @@ export function installFilter(deps: FilterDeps): FilterHandle {
         identity: article.getAttribute(ATTR.identity),
         signature,
         overlay,
-        card,
+        bar,
+        error,
         cell: cellOf(article),
         matchedAccount: userId ?? screenName ?? "",
         children: new Map(),
         media: [],
       };
       hidden.set(article, state);
-      resize?.observe(card);
+      observedBars.set(bar, article);
+      resize?.observe(bar);
     }
     trackMedia(article, state);
     state.overlay.style.cssText = themeVariables(currentTheme);
@@ -528,7 +993,9 @@ export function installFilter(deps: FilterDeps): FilterHandle {
         clearTimeout(timeout);
         classifyTimeouts.delete(timeout);
       }
-      if (revision === generation) users.forEach((id) => inFlightIds.delete(id));
+      if (revision === generation) {
+        users.forEach((id) => inFlightIds.delete(id));
+      }
     }
   };
 
@@ -562,7 +1029,9 @@ export function installFilter(deps: FilterDeps): FilterHandle {
       for (const tweet of postElements()) {
         if (
           asked.has(normalizedHandle(tweet.getAttribute(ATTR.name)) ?? "") ||
-          asked.has(normalizedHandle(tweet.getAttribute(ATTR.retweeterName)) ?? "")
+          asked.has(
+            normalizedHandle(tweet.getAttribute(ATTR.retweeterName)) ?? "",
+          )
         ) collect(tweet);
       }
     } catch {
@@ -658,6 +1127,18 @@ export function installFilter(deps: FilterDeps): FilterHandle {
     const state = hidden.get(article);
     if (state && state.identity !== article.getAttribute(ATTR.identity)) {
       release(article);
+    }
+    const rehide = rehideBars.get(article);
+    if (rehide) {
+      const identity = article.getAttribute(ATTR.identity);
+      if (article.getAttribute(ATTR.shown) !== "1") {
+        removeRehide(article);
+      } else if (
+        rehide.getAttribute("data-xlear-rehide-identity") !== identity
+      ) {
+        removeRehide(article);
+        article.removeAttribute(ATTR.shown);
+      }
     }
     const cell = cellOf(article);
     const marked = cell?.getAttribute(CELL_HIDDEN_ATTR);
@@ -800,6 +1281,9 @@ export function installFilter(deps: FilterDeps): FilterHandle {
     for (const article of hidden.keys()) {
       if (!article.isConnected) release(article);
     }
+    for (const article of [...rehideBars.keys()]) {
+      if (!article.isConnected) removeRehide(article);
+    }
     if (!document.hidden) postElements().forEach(collect);
   };
 
@@ -823,6 +1307,10 @@ export function installFilter(deps: FilterDeps): FilterHandle {
       for (const state of hidden.values()) {
         state.overlay.style.cssText = themeVariables(theme);
       }
+      for (const host of rehideBars.values()) {
+        host.style.cssText = themeVariables(theme);
+      }
+      cardMenu?.applyTheme(theme);
     });
   };
 
@@ -835,7 +1323,8 @@ export function installFilter(deps: FilterDeps): FilterHandle {
     if (!resize) {
       resize = new ResizeObserver((entries) => {
         for (const entry of entries) {
-          const article = closestPost(entry.target);
+          const article = observedBars.get(entry.target) ??
+            closestPost(entry.target);
           const state = article ? hidden.get(article) : undefined;
           if (article && state) measure(article, state);
         }
@@ -845,7 +1334,9 @@ export function installFilter(deps: FilterDeps): FilterHandle {
       observer = new MutationObserver((mutations) => {
         if (!activeEnabled || stopped) return;
         for (const mutation of mutations) {
-          const target = mutation.target instanceof Element ? mutation.target : null;
+          const target = mutation.target instanceof Element
+            ? mutation.target
+            : null;
           if (target?.closest("[data-xlear-overlay]")) continue;
           const parent = closestPost(target);
           if (parent) queueDirty(parent);
@@ -915,6 +1406,11 @@ export function installFilter(deps: FilterDeps): FilterHandle {
 
   const pauseRuntime = () => {
     generation++;
+    closeCardMenu();
+    for (const article of [...rehideBars.keys()]) {
+      removeRehide(article);
+      article.removeAttribute(ATTR.shown);
+    }
     stopObserversAndTimers();
     for (const article of [...hidden.keys()]) release(article);
     undecided.clear();
@@ -945,8 +1441,14 @@ export function installFilter(deps: FilterDeps): FilterHandle {
 
   window.addEventListener("popstate", dropAnchor, true);
   window.addEventListener("pagehide", dropAnchor, true);
-  window.addEventListener("wheel", dropAnchor, { capture: true, passive: true });
-  window.addEventListener("touchstart", dropAnchor, { capture: true, passive: true });
+  window.addEventListener("wheel", dropAnchor, {
+    capture: true,
+    passive: true,
+  });
+  window.addEventListener("touchstart", dropAnchor, {
+    capture: true,
+    passive: true,
+  });
   const onVisibility = () => {
     if (!activeEnabled || stopped) return;
     if (!document.hidden) scan();
@@ -1008,7 +1510,8 @@ export function installFilter(deps: FilterDeps): FilterHandle {
       for (const article of articles) {
         if (article.hasAttribute(ATTR.checked)) checkedPosts++;
         const hasUserId = Boolean(
-          article.getAttribute(ATTR.user) || article.getAttribute(ATTR.retweeter),
+          article.getAttribute(ATTR.user) ||
+            article.getAttribute(ATTR.retweeter),
         );
         const hasHandle = Boolean(
           article.getAttribute(ATTR.name) ||
@@ -1075,8 +1578,11 @@ export function installFilter(deps: FilterDeps): FilterHandle {
       window.removeEventListener("wheel", dropAnchor, true);
       window.removeEventListener("touchstart", dropAnchor, true);
       document.removeEventListener("visibilitychange", onVisibility);
+      closeCardMenu();
+      for (const article of [...rehideBars.keys()]) removeRehide(article);
       stopObserversAndTimers();
       for (const article of [...hidden.keys()]) release(article);
+      observedBars.clear();
       document.getElementById(STYLE_ID)?.remove();
       document.documentElement.removeAttribute(ANTIFLASH_ATTR);
       unsubscribeTheme();
