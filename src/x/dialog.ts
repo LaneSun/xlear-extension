@@ -138,7 +138,7 @@ const DIALOG_CSS = `
   /* 列表区是唯一的纵向滚动容器，避免嵌套滚动。 */
   .lists-section {
     flex: 1 1 auto;
-    min-height: 72px;
+    min-height: 44px;
     max-height: 300px;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -233,6 +233,19 @@ const DIALOG_CSS = `
   .accent:not(:disabled):hover { filter: brightness(1.1); }
   .ghost { background: transparent; border: 1px solid var(--xl-border-control); color: var(--xl-text); }
   .ghost:not(:disabled):hover { background: var(--xl-panel); }
+  @media (max-height: 420px) {
+    :host { --sheet-pad: 12px; }
+    .backdrop {
+      padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    }
+    h1 { font-size: 16px; line-height: 20px; }
+    .heading { margin-bottom: 6px; }
+    .reuse-pill { min-height: 36px; margin-bottom: 6px; padding: 4px 10px; }
+    .search-input { min-height: 34px; margin-bottom: 6px; padding: 4px 10px; }
+    .lists-section { min-height: 36px; margin-bottom: 8px; }
+    ul.lists { padding: 6px 0; }
+    .actions { gap: 6px; }
+  }
 `;
 
 function element<K extends keyof HTMLElementTagNameMap>(

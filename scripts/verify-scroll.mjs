@@ -18,6 +18,10 @@ function closeNative(){
  document.querySelector('#layers').replaceChildren();
  document.body.style.overflow='';
  if(qa.mode==='fixed'){document.body.style.position='';document.body.style.top='';document.body.style.width='';scrollTo(0,qa.nativeY)}
+ if(qa.mode==='html-overflow'){
+  document.documentElement.style.overflow='';
+  document.documentElement.style.marginRight='';
+ }
 }
 function render(view){
  document.querySelector('main').replaceChildren();
@@ -31,8 +35,13 @@ function render(view){
    const block=document.createElement('button');block.dataset.testid='block';block.textContent='Block';menu.append(block);
    if(qa.delayMenu)qa.menuPending=true;else document.querySelector('#layers').append(menu);
    block.onclick=()=>{
-    menu.remove();qa.nativeY=scrollY;document.body.style.overflow='hidden';
+    menu.remove();qa.nativeY=scrollY;
+    if(qa.mode!=='html-overflow')document.body.style.overflow='hidden';
     if(qa.mode==='fixed'){document.body.style.position='fixed';document.body.style.top=-qa.nativeY+'px';document.body.style.width='100%'}
+    if(qa.mode==='html-overflow'){
+     document.documentElement.style.overflow='hidden';
+     document.documentElement.style.marginRight='15px';
+    }
     const native=document.createElement('div');native.setAttribute('role','alertdialog');
     for(const kind of ['Confirm','Cancel']){const b=document.createElement('button');b.dataset.testid='confirmationSheet'+kind;b.textContent=kind;native.append(b)}
     document.querySelector('#layers').append(native);native.querySelector('button').focus();
@@ -157,9 +166,25 @@ for (const mobile of [false, true]) {
     };
     const cancel = async () => {
       if (await page.locator("#xlear-dialog-host").count()) {
-        await page.locator("#xlear-dialog-host .ghost").click();
+        await page.locator("#xlear-dialog-host .actions .ghost:last-child").click();
       }
       await page.waitForTimeout(150);
+    };
+    const submitBlock = (userId) =>
+      send({
+        type: "submitBlock",
+        userId,
+        tweetId: String(9000 + Number(userId)),
+        listIds: [listId],
+      });
+    const openCardMenu = async () => {
+      await page.locator("#row-7 [data-xlear-overlay=\"hidden\"] .xlear-more").click();
+      await page.locator("#xlear-card-menu-host .card-menu").waitFor();
+    };
+    const clickCardMenuBlock = async () => {
+      await page.locator(
+        "#xlear-card-menu-host [data-action=\"block\"], #xlear-card-menu-host [role=\"menuitem\"]",
+      ).filter({ hasText: "Block on X" }).click();
     };
     for (const mode of ["overflow", "fixed"]) {
       await reset();
@@ -180,6 +205,41 @@ for (const mobile of [false, true]) {
         { before, opened, scrolled, closed },
       );
     }
+    await reset();
+    await page.evaluate(() => {
+      qa.mode = "html-overflow";
+    });
+    const htmlBefore = await metric();
+    await open();
+    const htmlOpened = await page.evaluate(() => ({
+      y: scrollY,
+      modal: !!document.querySelector("#xlear-dialog-host"),
+      root: document.documentElement.style.overflow,
+      marginRight: document.documentElement.style.marginRight,
+      body: document.body.style.overflow,
+      gutter: document.documentElement.style.scrollbarGutter,
+    }));
+    await swipe();
+    const htmlScrolled = await metric();
+    await cancel();
+    const htmlClosed = await page.evaluate(() => ({
+      y: scrollY,
+      modal: !!document.querySelector("#xlear-dialog-host"),
+      root: document.documentElement.style.overflow,
+      marginRight: document.documentElement.style.marginRight,
+      body: document.body.style.overflow,
+      gutter: document.documentElement.style.scrollbarGutter,
+    }));
+    check(
+      "x-modern-html-overflow-lock-below-fold",
+      htmlBefore.y === 2400 && htmlOpened.modal && htmlOpened.y === 2400 &&
+        htmlOpened.body === "" && htmlOpened.gutter === "" &&
+        htmlScrolled.y === 2400 && htmlScrolled.modal &&
+        !htmlClosed.modal && htmlClosed.y === 2400 && htmlClosed.root === "" &&
+        htmlClosed.marginRight === "" && htmlClosed.body === "" &&
+        htmlClosed.gutter === "",
+      { htmlBefore, htmlOpened, htmlScrolled, htmlClosed },
+    );
     await reset();
     await page.evaluate(() => {
       document.documentElement.style.setProperty("overflow-x", "scroll", "important");
@@ -216,7 +276,7 @@ for (const mobile of [false, true]) {
     );
     await page.waitForTimeout(150);
     const savedHistory = await metric();
-    check("same-url-state-update-keeps-dialog", savedHistory.modal && savedHistory.inert, {
+    check("same-url-state-update-keeps-dialog", savedHistory.modal && !savedHistory.inert, {
       savedHistory,
     });
     if (!savedHistory.modal) {
@@ -343,12 +403,13 @@ for (const mobile of [false, true]) {
     // 卡片入口等菜单时发生导航，旧请求不能点击或关闭新页面的菜单。
     for (const mode of ["navigate-block", "navigate-empty", "other-menu"]) {
       await reset();
-      await send({ type: "addOverlay", userId: "7", listIds: [listId] });
-      await page.locator("#row-7 [data-xlear-overlay]").waitFor();
+      await submitBlock("7");
+      await page.locator("#row-7 [data-xlear-overlay=\"hidden\"]").waitFor();
       await page.evaluate(() => {
         qa.delayMenu = true;
       });
-      await page.locator("#row-7 .xlear-actions button").last().click();
+      await openCardMenu();
+      await clickCardMenuBlock();
       await page.waitForFunction(() => qa.menuPending);
       if (mode === "other-menu") {
         await page.evaluate(() => {
@@ -376,10 +437,10 @@ for (const mobile of [false, true]) {
       y: scrollY,
     }));
     for (const userId of ["1", "2", "3", "4", "5"]) {
-      await send({ type: "addOverlay", userId, listIds: [listId] });
+      await submitBlock(userId);
     }
     await page.waitForFunction(() =>
-      document.querySelectorAll("[data-xlear-overlay]").length === 5
+      document.querySelectorAll('[data-xlear-overlay="hidden"]').length === 5
     );
     await page.waitForTimeout(200);
     const anchorAfter = await page.locator("#row-8").evaluate((el) => ({
@@ -414,10 +475,10 @@ for (const mobile of [false, true]) {
       document.body.style.overflowAnchor = "auto";
     });
     for (const userId of ["1", "2", "3", "4", "5"]) {
-      await send({ type: "addOverlay", userId, listIds: [listId] });
+      await submitBlock(userId);
     }
     await page.waitForFunction(() =>
-      document.querySelectorAll("[data-xlear-overlay]").length === 5
+      document.querySelectorAll('[data-xlear-overlay="hidden"]').length === 5
     );
     await page.waitForTimeout(200);
     const automatic = await page.locator("#row-8").evaluate((el) => ({
@@ -427,7 +488,7 @@ for (const mobile of [false, true]) {
     check("browser-anchor-not-double-corrected", Math.abs(automatic.top - 400) < 2, { automatic });
     for (const userId of ["1", "2", "3", "4", "5"]) await send({ type: "allow", userId });
     await page.waitForFunction(() =>
-      document.querySelectorAll("[data-xlear-overlay]").length === 0
+      document.querySelectorAll('[data-xlear-overlay="hidden"]').length === 0
     );
     await page.waitForTimeout(200);
     const expanded = await page.locator("#row-8").evaluate((el) => ({
@@ -440,8 +501,8 @@ for (const mobile of [false, true]) {
       { expanded },
     );
     await reset();
-    await send({ type: "addOverlay", userId: "7", listIds: [listId] });
-    const show = page.locator("#row-7 .xlear-actions button").first();
+    await submitBlock("7");
+    const show = page.locator("#row-7 [data-xlear-overlay=\"hidden\"] .xlear-show");
     await show.waitFor();
     await page.evaluate(() => scrollTo(0, 2420));
     // 点仍在视口内的按钮部分，避免自动化工具先替浏览器滚动整颗按钮。
@@ -449,15 +510,17 @@ for (const mobile of [false, true]) {
     const point = { x: button.x + button.width / 2, y: Math.max(8, button.y + button.height / 2) };
     if (mobile) await page.touchscreen.tap(point.x, point.y);
     else await page.mouse.click(point.x, point.y);
+    await page.locator("#row-7 [data-xlear-overlay=\"rehide\"]").waitFor();
     await page.waitForTimeout(200);
     const shown = await page.locator("#row-7").evaluate((el) => ({
       top: el.getBoundingClientRect().top,
       y: scrollY,
       hidden: el.hasAttribute("data-xlear-filtered"),
+      rehide: !!el.querySelector('[data-xlear-overlay="rehide"]'),
     }));
     check(
       "show-partly-visible-post-without-scrolling-past-it",
-      !shown.hidden && shown.y === 2420 && shown.top === -20,
+      !shown.hidden && shown.rehide && shown.y === 2420 && shown.top === -20,
       { shown },
     );
   } finally {

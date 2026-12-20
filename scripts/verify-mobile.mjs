@@ -105,6 +105,7 @@ const setup = async (locale, width, height, tag = "div") => {
     makeTweet("103", "1");
     window.stopScanner = xlear.installScanner();
     window.filter = xlear.installFilter({
+      enabled: () => true,
       match: async (ids) => {
         matches++;
         return new Map(
@@ -113,11 +114,13 @@ const setup = async (locale, width, height, tag = "div") => {
           ) => [id, { lists: ["list"] }]),
         );
       },
+      matchByScreenNames: async () => new Map(),
       allow: async (id) => {
         blocked.delete(id);
       },
       countHidden: (ids) => counts.push(...ids),
       blockOnX: async () => "Test failure visible",
+      evidenceUrl: () => "https://xlear.test/search?q=author",
       listName: () => "Long list name / Очень длинное название списка",
       strings: () => ({
         text: xlear.t("card.text", { user: "{user}", lists: "{lists}" }),
@@ -129,6 +132,11 @@ const setup = async (locale, width, height, tag = "div") => {
         cancel: xlear.t("common.cancel"),
         block: xlear.t("card.blockOnX"),
         listSeparator: xlear.t("card.listSeparator"),
+        compact: xlear.t("card.compact", { user: "{user}", lists: "{lists}" }),
+        compactNoHandle: xlear.t("card.compactNoHandle", { lists: "{lists}" }),
+        hideAgain: xlear.t("card.hideAgain"),
+        moreActions: xlear.t("card.moreActions"),
+        viewEvidence: xlear.t("card.viewEvidence"),
       }),
     });
   }, { locale, tag });
@@ -144,19 +152,31 @@ try {
       await setup(locale, width, height, width < 600 ? "div" : "article");
       const metrics = await page.evaluate(() => {
         const tweet = document.querySelector("#tweet-103");
-        const card = tweet.querySelector("[data-xlear-card]");
-        const rect = card.getBoundingClientRect();
+        const overlay = tweet.querySelector('[data-xlear-overlay="hidden"]');
+        const shadow = overlay.shadowRoot;
+        const root = shadow.querySelector(".xlear-root");
+        const bar = shadow.querySelector(".xlear-bar");
+        const show = shadow.querySelector(".xlear-show");
+        const more = shadow.querySelector(".xlear-more");
+        const barRect = bar.getBoundingClientRect();
+        const size = (el) => {
+          const r = el.getBoundingClientRect();
+          return { width: r.width, height: r.height };
+        };
+        const content = [...tweet.children].find((child) =>
+          !child.hasAttribute("data-xlear-overlay")
+        );
         return {
           pageOverflow: document.documentElement.scrollWidth > innerWidth,
-          cardHeight: rect.height,
+          pointerCoarse: matchMedia("(pointer: coarse)").matches,
+          barHeight: barRect.height,
+          cardHeight: barRect.height,
           tweetHeight: tweet.getBoundingClientRect().height,
-          minButtonHeight: Math.min(
-            ...[...card.querySelectorAll("button")].map((button) =>
-              button.getBoundingClientRect().height
-            ),
-          ),
-          clipped: card.scrollWidth > card.clientWidth,
-          contentOpacity: getComputedStyle(tweet.firstElementChild).opacity,
+          showButton: size(show),
+          moreButton: size(more),
+          clipped: overlay.scrollWidth > overlay.clientWidth ||
+            root.scrollWidth > root.clientWidth,
+          contentOpacity: getComputedStyle(content).opacity,
           otherVisible: getComputedStyle(document.querySelector("#tweet-102"))
                 .visibility === "visible" &&
             !document.querySelector("#tweet-102").hasAttribute(
@@ -180,8 +200,18 @@ try {
         true,
         "shared cell must preserve other author",
       );
-      assert.ok(metrics.minButtonHeight >= 44);
+      assert.ok(
+        metrics.barHeight >= 38 && metrics.barHeight <= 64,
+        `${locale}/${width} compact bar height ${metrics.barHeight}`,
+      );
       assert.ok(Math.abs(metrics.cardHeight - metrics.tweetHeight) <= 2);
+      assert.equal(metrics.pointerCoarse, true, "touch context is coarse");
+      for (const button of [metrics.showButton, metrics.moreButton]) {
+        assert.ok(
+          button.height >= 40 && button.width >= 44,
+          `${locale}/${width} touch target ${JSON.stringify(button)}`,
+        );
+      }
       results.push({ locale, width, ...metrics });
       if (width === 390 && locale === "en") {
         await page.screenshot({
@@ -189,22 +219,102 @@ try {
           fullPage: true,
         });
       }
-      await page.locator("#tweet-103 .xlear-actions button").nth(2).click();
-      await page.waitForFunction(() =>
-        document.querySelector("#tweet-103 .xlear-error").textContent.includes(
-          "failure",
-        )
+      await page.locator('#tweet-103 [data-xlear-overlay="hidden"] .xlear-more')
+        .click();
+      await page.locator("#xlear-card-menu-host .card-menu").waitFor();
+      const menu = await page.evaluate(() => {
+        const host = document.querySelector("#xlear-card-menu-host");
+        const panel = host?.shadowRoot?.querySelector(".card-menu");
+        if (!host || !panel) return { exists: false };
+        const hostRect = host.getBoundingClientRect();
+        const panelRect = panel.getBoundingClientRect();
+        const style = getComputedStyle(panel);
+        return {
+          exists: true,
+          visible: style.display !== "none" && style.visibility !== "hidden" &&
+            panelRect.width > 0 && panelRect.height > 0,
+          left: panelRect.left,
+          right: panelRect.right,
+          top: panelRect.top,
+          bottom: panelRect.bottom,
+          hostLeft: hostRect.left,
+          hostRight: hostRect.right,
+          viewportWidth: innerWidth,
+          viewportHeight: innerHeight,
+        };
+      });
+      assert.ok(menu.exists && menu.visible, `${locale}/${width} menu visible`);
+      assert.ok(
+        menu.left >= 0 && menu.right <= menu.viewportWidth &&
+          menu.hostLeft >= 0 && menu.hostRight <= menu.viewportWidth,
+        `${locale}/${width} menu clipped off screen ${JSON.stringify(menu)}`,
       );
-      await page.locator("#tweet-103 .xlear-actions button").first().click();
-      assert.equal(
-        await page.locator("#tweet-103 [data-xlear-overlay]").count(),
-        0,
-      );
-      assert.equal(
-        await page.locator("#tweet-103 > div").getAttribute("aria-hidden"),
-        "false",
-      );
-      assert.equal(await page.locator("#tweet-103 [inert]").count(), 0);
+      const blockLabel = await page.evaluate(() => xlear.t("card.blockOnX"));
+      await page.locator(
+        '#xlear-card-menu-host [data-action="block"], #xlear-card-menu-host [role="menuitem"]',
+      ).filter({ hasText: blockLabel }).click();
+      await page.waitForFunction(() => {
+        const overlay = document.querySelector(
+          '#tweet-103 [data-xlear-overlay="hidden"]',
+        );
+        return overlay?.shadowRoot?.querySelector(".xlear-error")?.textContent
+          .includes("failure");
+      });
+      await page.locator('#tweet-103 [data-xlear-overlay="hidden"] .xlear-show')
+        .click();
+      await page.waitForFunction(() => {
+        const tweet = document.querySelector("#tweet-103");
+        return !tweet.querySelector('[data-xlear-overlay="hidden"]') &&
+          !!tweet.querySelector('[data-xlear-overlay="rehide"]');
+      });
+      const shown = await page.evaluate(() => {
+        const tweet = document.querySelector("#tweet-103");
+        const rehide = tweet.querySelector('[data-xlear-overlay="rehide"]');
+        const content = [...tweet.children].find((child) =>
+          !child.hasAttribute("data-xlear-overlay")
+        );
+        return {
+          hiddenGone: !tweet.querySelector('[data-xlear-overlay="hidden"]'),
+          rehide: !!rehide,
+          rehideButton: !!rehide?.shadowRoot?.querySelector(
+            ".xlear-rehide-button",
+          ),
+          ariaHidden: content.getAttribute("aria-hidden"),
+          inertCount: tweet.querySelectorAll("[inert]").length,
+        };
+      });
+      assert.deepEqual(shown, {
+        hiddenGone: true,
+        rehide: true,
+        rehideButton: true,
+        ariaHidden: "false",
+        inertCount: 0,
+      });
+      await page.locator(
+        '#tweet-103 [data-xlear-overlay="rehide"] .xlear-rehide-button',
+      ).click();
+      await page.waitForFunction(() => {
+        const tweet = document.querySelector("#tweet-103");
+        return !tweet.querySelector('[data-xlear-overlay="rehide"]') &&
+          !!tweet.querySelector('[data-xlear-overlay="hidden"]');
+      });
+      const rehidden = await page.evaluate(() => {
+        const tweet = document.querySelector("#tweet-103");
+        const overlay = tweet.querySelector('[data-xlear-overlay="hidden"]');
+        const shadow = overlay.shadowRoot;
+        return {
+          filtered: tweet.getAttribute("data-xlear-filtered"),
+          show: !!shadow.querySelector(".xlear-show"),
+          more: !!shadow.querySelector(".xlear-more"),
+          error: shadow.querySelector(".xlear-error").textContent,
+        };
+      });
+      assert.deepEqual(rehidden, {
+        filtered: "hidden",
+        show: true,
+        more: true,
+        error: "",
+      });
     }
   }
   // 身份复用、失去 fiber、原始 aria/inert 状态、负缓存与销毁。
@@ -236,7 +346,8 @@ try {
     tweet.querySelector("p").textContent = "Unknown author";
   });
   await page.waitForFunction(() =>
-    !document.querySelector("#tweet-103").hasAttribute("data-xlear-user")
+    !document.querySelector("#tweet-103").hasAttribute("data-xlear-user") &&
+    !document.querySelector("#tweet-103 [data-xlear-overlay]")
   );
   assert.equal(
     await page.locator("#tweet-103 [data-xlear-overlay]").count(),
@@ -285,9 +396,19 @@ try {
   await page.waitForFunction(() =>
     document.querySelector("#relay-post").hasAttribute("data-xlear-filtered")
   );
-  assert.equal(
-    await page.locator("#relay-post .xlear-actions button").count(),
-    2,
+  assert.deepEqual(
+    await page.evaluate(() => {
+      const overlay = document.querySelector(
+        '#relay-post [data-xlear-overlay="hidden"]',
+      );
+      const shadow = overlay?.shadowRoot;
+      return {
+        show: !!shadow?.querySelector(".xlear-show"),
+        more: !!shadow?.querySelector(".xlear-more"),
+        buttons: shadow?.querySelectorAll(".xlear-bar button").length ?? 0,
+      };
+    }),
+    { show: true, more: true, buttons: 2 },
   );
   // 失去作者时仍必须清除全部旧标记与遮罩。
   assert.equal(await page.locator("#tweet-103 [inert]").count(), 0);
@@ -303,10 +424,13 @@ try {
     filter.destroy();
     window.replies = [];
     filter = xlear.installFilter({
+      enabled: () => true,
       match: () => new Promise((resolve) => replies.push(resolve)),
+      matchByScreenNames: async () => new Map(),
       allow: async () => {},
       countHidden: () => {},
       blockOnX: async () => null,
+      evidenceUrl: () => "https://xlear.test/search?q=author",
       listName: () => "list",
       strings: () => ({
         text: "{user} {lists}",
@@ -318,6 +442,11 @@ try {
         cancel: "Cancel",
         block: "Block",
         listSeparator: ",",
+        compact: "{user} · {lists}",
+        compactNoHandle: "Hidden · {lists}",
+        hideAgain: "Hide again",
+        moreActions: "More actions",
+        viewEvidence: "View evidence",
       }),
     });
   });
@@ -335,7 +464,7 @@ try {
     stopScanner();
     const orphan = document.createElement("article");
     orphan.id = "orphan";
-    orphan.textContent = "Unknown layout";
+    orphan.innerHTML = "<p>Unknown layout</p><time>1m</time>";
     document.querySelector("main").append(orphan);
   });
   await page.waitForFunction(
@@ -372,8 +501,18 @@ try {
           title: xlear.t("dialog.title", { user: "{user}" }),
           ariaLabel: xlear.t("dialog.ariaLabel"),
           confirm: xlear.t("dialog.confirm"),
+          confirmReport: xlear.t("dialog.confirmReport"),
+          confirmLocal: xlear.t("dialog.confirmLocal"),
+          blockOnly: xlear.t("dialog.blockOnly"),
           processing: xlear.t("dialog.processing"),
           cancel: xlear.t("common.cancel"),
+          reusePrevious: xlear.t("dialog.reusePrevious"),
+          reusePreviousHint: xlear.t("dialog.reusePreviousHint", {
+            lists: "{lists}",
+          }),
+          search: xlear.t("dialog.search"),
+          noMatch: xlear.t("dialog.noMatch"),
+          localBadge: xlear.t("dialog.localBadge"),
         },
       }).then((result) => {
         dialogResult = result;
@@ -382,9 +521,19 @@ try {
     const sheet = page.locator("#xlear-dialog-host .sheet");
     const box = await sheet.boundingBox();
     assert.ok(box.y >= 0 && box.y + box.height <= 301);
-    const cancel = page.locator("#xlear-dialog-host button").last();
+    const cancel = page.locator(
+      "#xlear-dialog-host .actions .ghost:last-child",
+    );
     const cancelBox = await cancel.boundingBox();
-    assert.ok(cancelBox.y + cancelBox.height <= 300);
+    assert.ok(cancelBox.y >= 0 && cancelBox.y + cancelBox.height <= 300);
+    const blockOnlyBox = await page.locator(
+      "#xlear-dialog-host .actions .block-only",
+    ).boundingBox();
+    assert.ok(
+      blockOnlyBox && blockOnlyBox.y >= 0 &&
+        blockOnlyBox.y + blockOnlyBox.height <= 300,
+    );
+    await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Shift+Tab");
     assert.equal(
       await page.evaluate(() =>
@@ -408,10 +557,10 @@ try {
     filter.destroy();
     window.nativeConfirmed = 0;
     window.submitted = [];
-    window.overlays = [];
-    xlear.installBlockMenuInterceptor({
+    window.interceptor = xlear.installBlockMenuInterceptor({
+      enabled: () => true,
+      onlineSubmission: () => true,
       lists: () => [{ id: "one", name: "Spam", reason: "Spam reason" }],
-      addOverlay: async (...args) => overlays.push(args),
       submit: async (...args) => {
         submitted.push(args);
         return null;
@@ -441,6 +590,17 @@ try {
       });
     });
   });
+  const blockIdle = () =>
+    page.waitForFunction(() =>
+      window.interceptor.telemetry().state === "Idle"
+    );
+  const suppressedCount = () =>
+    page.locator("[data-xlear-suppressed]").count();
+  const openBlockDialog = async () => {
+    await page.locator("#tweet-102 [data-testid=caret]").click();
+    await page.locator("[data-testid=block]").click();
+    await page.locator("#xlear-dialog-host .sheet").waitFor();
+  };
   // 用户点到菜单以外以后，旧帖子的上下文必须作废。
   await page.locator("#tweet-102 [data-testid=caret]").click();
   await page.locator("body").click({ position: { x: 1, y: 1 } });
@@ -448,52 +608,69 @@ try {
   await page.waitForTimeout(120);
   assert.equal(await page.locator("#xlear-dialog-host").count(), 0);
   await page.locator("[data-testid=confirmationSheetCancel]").click();
-  await page.locator("#tweet-102 [data-testid=caret]").click();
-  await page.locator("[data-testid=block]").click();
+  await openBlockDialog();
   await page.locator("#xlear-dialog-host input").first().check();
   await page.screenshot({ path: path.join(output, "mobile-dialog.png") });
-  await page.locator("#xlear-dialog-host button").first().click();
+  await page.locator("#xlear-dialog-host .primary").click();
   await page.waitForFunction(() => submitted.length === 1);
+  await blockIdle();
   assert.deepEqual(
     await page.evaluate(() => ({
       confirmed: nativeConfirmed,
       user: submitted[0][0].userId,
+      lists: submitted[0][1],
       tweet: submitted[0][2].id,
-      overlays: overlays.length,
     })),
-    { confirmed: 1, user: "2", tweet: "102", overlays: 1 },
+    { confirmed: 1, user: "2", lists: ["one"], tweet: "102" },
   );
-  assert.equal(await page.locator("#layers.xlear-suppress").count(), 0);
+  assert.equal(await suppressedCount(), 0);
+  // 「仅屏蔽」直接点 X 原生确认，不提交举报。
+  const beforeBlockOnly = await page.evaluate(() => ({
+    confirmed: nativeConfirmed,
+    submitted: submitted.length,
+  }));
+  await openBlockDialog();
+  await page.locator("#xlear-dialog-host .block-only").click();
+  await page.waitForFunction(
+    (n) => nativeConfirmed === n,
+    beforeBlockOnly.confirmed + 1,
+  );
+  await page.waitForFunction(() =>
+    !document.querySelector("#xlear-dialog-host")
+  );
+  await blockIdle();
+  assert.equal(
+    await page.evaluate(() => submitted.length),
+    beforeBlockOnly.submitted,
+  );
+  assert.equal(await suppressedCount(), 0);
   // 用户取消不产生本地覆盖或举报；原生按钮消失也不能伪报成功。
-  await page.locator("#tweet-102 [data-testid=caret]").click();
-  await page.locator("[data-testid=block]").click();
-  await page.locator("#xlear-dialog-host button").last().click();
+  await openBlockDialog();
+  await page.locator("#xlear-dialog-host .actions .ghost:last-child").click();
   await page.waitForFunction(() =>
     !document.querySelector("[role=alertdialog]")
   );
+  await blockIdle();
   assert.deepEqual(
-    await page.evaluate(
-      () => [nativeConfirmed, submitted.length, overlays.length],
-    ),
-    [1, 1, 1],
+    await page.evaluate(() => [nativeConfirmed, submitted.length]),
+    [beforeBlockOnly.confirmed + 1, beforeBlockOnly.submitted],
   );
-  await page.locator("#tweet-102 [data-testid=caret]").click();
-  await page.locator("[data-testid=block]").click();
+  assert.equal(await suppressedCount(), 0);
+  await openBlockDialog();
   await page.locator("#xlear-dialog-host input").first().check();
   await page.evaluate(() =>
     document.querySelector("[data-testid=confirmationSheetConfirm]").remove()
   );
-  await page.locator("#xlear-dialog-host button").first().click();
+  await page.locator("#xlear-dialog-host .primary").click();
   await page.waitForFunction(() =>
     !document.querySelector("#xlear-dialog-host")
   );
+  await blockIdle();
   assert.deepEqual(
-    await page.evaluate(
-      () => [nativeConfirmed, submitted.length, overlays.length],
-    ),
-    [1, 1, 1],
+    await page.evaluate(() => [nativeConfirmed, submitted.length]),
+    [beforeBlockOnly.confirmed + 1, beforeBlockOnly.submitted],
   );
-  assert.equal(await page.locator("#layers.xlear-suppress").count(), 0);
+  assert.equal(await suppressedCount(), 0);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify(
     {

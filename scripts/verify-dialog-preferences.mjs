@@ -158,7 +158,7 @@ const selected = (page) =>
     )
   );
 async function cancel(page) {
-  await page.locator("#xlear-dialog-host .actions .ghost").click();
+  await page.locator("#xlear-dialog-host .actions .ghost:last-child").click();
   await page.waitForFunction(() =>
     !document.querySelector("[role=alertdialog]")
   );
@@ -285,10 +285,24 @@ try {
         const metric = await page.locator("#xlear-dialog-host .sheet").evaluate(
           (el) => {
             const box = el.getBoundingClientRect();
-            const buttons = [...el.querySelectorAll("button")].map((button) => {
-              const r = button.getBoundingClientRect();
-              return { height: r.height, right: r.right, bottom: r.bottom };
-            });
+            const measure = (node) => {
+              if (!node) return null;
+              const r = node.getBoundingClientRect();
+              const style = getComputedStyle(node);
+              return {
+                height: r.height,
+                width: r.width,
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+                visible: style.display !== "none" &&
+                  style.visibility !== "hidden" && r.width > 0 &&
+                  r.height > 0,
+              };
+            };
+            const actionButtons = [...el.querySelectorAll(".actions button")]
+              .map(measure);
             return {
               background: getComputedStyle(el).backgroundColor,
               color: getComputedStyle(el).color,
@@ -296,7 +310,9 @@ try {
               bottom: box.bottom,
               top: box.top,
               overflow: el.scrollWidth > el.clientWidth,
-              buttons,
+              actionButtons,
+              reusePill: measure(el.querySelector(".reuse-pill")),
+              blockOnly: measure(el.querySelector(".actions .block-only")),
             };
           },
         );
@@ -305,10 +321,24 @@ try {
         assert.ok(
           metric.top >= 0 && metric.right <= width && metric.bottom <= height,
         );
+        assert.equal(metric.actionButtons.length, 3);
         assert.ok(
-          metric.buttons.every((b) =>
-            b.height >= 44 && b.right <= width && b.bottom <= height
+          metric.actionButtons.every((b) =>
+            b !== null && b.visible && b.height >= 44 && b.left >= 0 &&
+            b.top >= 0 && b.right <= width && b.bottom <= height
           ),
+        );
+        assert.ok(
+          metric.reusePill !== null && metric.reusePill.visible &&
+            metric.reusePill.height >= 36 && metric.reusePill.left >= 0 &&
+            metric.reusePill.top >= 0 && metric.reusePill.right <= width &&
+            metric.reusePill.bottom <= height,
+        );
+        assert.ok(
+          metric.blockOnly !== null && metric.blockOnly.visible &&
+            metric.blockOnly.height >= 44 && metric.blockOnly.left >= 0 &&
+            metric.blockOnly.top >= 0 && metric.blockOnly.right <= width &&
+            metric.blockOnly.bottom <= height,
         );
         await page.locator("#xlear-dialog-host .reuse").click();
         assert.deepEqual(await selected(page), ["Fraud"]);
@@ -429,7 +459,7 @@ try {
     Promise.all([
       chrome.runtime.sendMessage({ type: "countHidden", userIds: ["90001"] }),
       chrome.runtime.sendMessage({
-        type: "submitReport",
+        type: "submitBlock",
         userId: "90002",
         tweetId: "90002",
         listIds: [ids.spam],

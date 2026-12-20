@@ -251,15 +251,18 @@ function ModalLayer(
   },
 ) {
   const backdrop = useRef<HTMLDivElement>(null);
+  const modal = useRef<HTMLDivElement>(null);
   const onClose = useRef(props.onClose);
   onClose.current = props.onClose;
 
   useLayoutEffect(() => {
     const host = backdrop.current;
-    if (!host) return;
+    const dialog = modal.current;
+    if (!host || !dialog) return;
     const previous = document.activeElement;
+    // 只放行真正可滚动的弹窗主体，落在外部遮罩上的滚轮不得穿透到背景文档。
     const unlock = lockPageScroll({
-      allowScrollInside: (_target, path) => path.includes(host),
+      allowScrollInside: (_target, path) => path.includes(dialog),
     });
     const inert = new Map<Element, boolean>();
     // 弹窗位于组件树内：逐层隔离兄弟节点，不把弹窗自己的祖先设为 inert。
@@ -312,6 +315,7 @@ function ModalLayer(
       onClick={() => onClose.current()}
     >
       <div
+        ref={modal}
         class="xl-modal"
         role="dialog"
         aria-modal="true"

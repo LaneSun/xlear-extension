@@ -25,16 +25,23 @@ try {
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
   const id = new URL(worker.url()).hostname;
   await worker.evaluate(() => {
-    globalThis.qa = { offline: true, catalog: [], calls: [], backup: null, reports: [] };
+    globalThis.qa = {
+      offline: true,
+      catalog: [],
+      calls: [],
+      backup: null,
+      etag: '"fixture-etag"',
+      reports: [],
+    };
     globalThis.fetch = async (input, init = {}) => {
       const url = new URL(String(input));
       qa.calls.push({ path: url.pathname, method: init.method ?? "GET" });
       if (url.hostname === "backup.test") {
         if (init.method === "PUT") {
           qa.backup = init.body;
-          return new Response("");
+          return new Response("", { headers: { etag: qa.etag } });
         }
-        return new Response(qa.backup);
+        return new Response(qa.backup, { headers: { etag: qa.etag } });
       }
       if (qa.offline) throw new Error("Offline fixture");
       if (url.pathname === "/api/lists") return Response.json({ lists: qa.catalog });
@@ -72,7 +79,7 @@ try {
               { length: list.version },
               (_, i) => ({ listId: list.id, userId: String(101 + i), at: 1 }),
             ),
-            { listId: list.id, done: true, nextCursor: null },
+            { listId: list.id, version: list.version, done: true, nextCursor: null },
           ].map((row) => JSON.stringify(row)).join("\n"),
         );
       }
@@ -108,7 +115,8 @@ try {
     });
   const state = () => worker.evaluate(() => chrome.storage.local.get(["config", "runtime"]));
   const match = async (ids) => (await send({ type: "match", userIds: ids })).matches;
-  const add = (userId, listIds) => send({ type: "addOverlay", userId, listIds });
+  const add = (userId, listIds, tweetId = String(90000 + Number(userId))) =>
+    send({ type: "submitBlock", userId, tweetId, listIds });
   const catalog = async (ids) => {
     await worker.evaluate((ids) => {
       qa.offline = false;
@@ -141,7 +149,18 @@ try {
   for (let n = 0; n < 5; n++) {
     await Promise.all([local, other].map((listId) => add(String(200 + n), [listId])));
   }
-  assert.ok((await send({ type: "overlayList" })).overlay.every((row) => row.lists.length === 2));
+  const localEntries = (await send({ type: "localEntriesList" })).entries;
+  assert.equal(localEntries.length, 10);
+  assert.deepEqual(
+    [...new Set(localEntries.map((row) => row.listId))].sort(),
+    [local, other].sort(),
+  );
+  for (let n = 0; n < 5; n++) {
+    assert.equal(
+      localEntries.filter((row) => row.userId === String(200 + n)).length,
+      2,
+    );
+  }
   results.push("离线本地管理与并发成员写入");
 
   // 2. 退订仅停用；重新订阅、旧版损坏水位和手动刷新均得到完整名单。
@@ -168,8 +187,8 @@ try {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-    const tx = db.transaction("filtered", "readwrite");
-    tx.objectStore("filtered").clear();
+    const tx = db.transaction("server_entries", "readwrite");
+    tx.objectStore("server_entries").clear();
     await new Promise((resolve, reject) => {
       tx.oncomplete = resolve;
       tx.onerror = reject;
@@ -186,8 +205,20 @@ try {
   await add("301", [local]);
   await send({ type: "allow", userId: "303", screenName: "allowed" });
   const backup = (await send({ type: "exportBackup", passphrase: "" })).content;
-  const payload = JSON.parse(Buffer.from(JSON.parse(backup).data, "base64").toString());
+  const backupEnvelope = JSON.parse(backup);
+  assert.equal(backupEnvelope.version, 2);
+  assert.equal(backupEnvelope.encrypted, false);
+  const payload = JSON.parse(Buffer.from(backupEnvelope.data, "base64").toString());
+  assert.equal(payload.version, 2);
+  assert.equal(payload.data.version, 2);
+  assert.ok(Array.isArray(payload.data.localEntries));
+  assert.ok(Array.isArray(payload.data.pendingOverrides));
+  assert.ok(Array.isArray(payload.data.allow));
+  assert.ok(Array.isArray(payload.data.outbox));
   assert.equal(payload.config.localLists[0].id, local);
+  assert.ok(payload.data.localEntries.some((entry) =>
+    entry.userId === "301" && entry.listId === local
+  ));
   payload.data.outbox = [{
     userId: "305",
     listId: online,
@@ -195,9 +226,9 @@ try {
     createdAt: 1,
     attempts: 0,
   }];
-  const envelope = (data) =>
+  const envelope = (data, version = 2) =>
     JSON.stringify({
-      version: 1,
+      version,
       encrypted: false,
       exportedAt: 1,
       data: Buffer.from(JSON.stringify(data)).toString("base64"),
@@ -215,13 +246,14 @@ try {
   const snapshot = async () =>
     JSON.stringify([
       await state(),
-      await send({ type: "overlayList" }),
+      await send({ type: "localEntriesList" }),
+      await send({ type: "pendingOverridesList" }),
       await send({ type: "allowList" }),
       await send({ type: "outboxList" }),
     ]);
   const beforeInvalid = await snapshot();
   for (
-    const bad of [{ ...payload, data: { ...payload.data, overlay: null } }, {
+    const bad of [{ ...payload, data: { ...payload.data, localEntries: null } }, {
       ...payload,
       config: { ...payload.config, subscriptions: null },
     }]
@@ -233,7 +265,7 @@ try {
   await worker.evaluate(() => {
     globalThis.qaPut = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (value, ...args) {
-      if (this.name === "overlay" && value.userId === "999") {
+      if (this.name === "local_list_entries" && value.userId === "999") {
         throw new Error("Injected write failure");
       }
       return qaPut.call(this, value, ...args);
@@ -243,11 +275,10 @@ try {
     ...payload,
     data: {
       ...payload.data,
-      overlay: [{ userId: "998", lists: [local], addedAt: 1 }, {
-        userId: "999",
-        lists: [local],
-        addedAt: 1,
-      }],
+      localEntries: [
+        { listId: local, userId: "998", addedAt: 1 },
+        { listId: local, userId: "999", addedAt: 1 },
+      ],
     },
   };
   assert.equal((await importBackup(envelope(partial))).ok, false);
@@ -256,7 +287,9 @@ try {
   });
   assert.equal(await snapshot(), beforeInvalid);
   const encrypted = (await send({ type: "exportBackup", passphrase: "fixture-password" })).content;
-  assert.equal(JSON.parse(encrypted).encrypted, true);
+  const encryptedEnvelope = JSON.parse(encrypted);
+  assert.equal(encryptedEnvelope.version, 2);
+  assert.equal(encryptedEnvelope.encrypted, true);
   assert.equal(
     (await send({ type: "importBackup", content: encrypted, passphrase: "wrong" })).ok,
     false,
@@ -268,11 +301,58 @@ try {
   );
   assert.equal((await send({ type: "webdavSync", direction: "push" })).ok, true);
   assert.equal((await send({ type: "webdavSync", direction: "pull" })).ok, true);
+  assert.equal(
+    await worker.evaluate(async () =>
+      (await chrome.storage.local.get("webdavEtag")).webdavEtag
+    ),
+    '"fixture-etag"',
+  );
   assert.equal((await match(["301", "302"])).length, 2);
-  const legacy = structuredClone(payload);
-  delete legacy.config.localLists;
-  assert.equal((await importBackup(envelope(legacy))).ok, true);
-  assert.equal((await match(["301", "302"])).length, 2);
+  const legacy = {
+    version: 1,
+    exportedAt: 1,
+    config: {
+      subscriptions: [],
+      enabled: true,
+      onlineSubmission: false,
+      locale: "en",
+    },
+    accountKey: null,
+    data: {
+      version: 1,
+      exportedAt: 1,
+      overlay: [{
+        userId: "306",
+        screenName: "legacy_user",
+        lists: [local],
+        addedAt: 1,
+        evidence: { [local]: { tweetId: "3060" } },
+      }],
+      allow: [{ userId: "307", at: 1 }],
+      outbox: [{
+        userId: "308",
+        listId: online,
+        tweetId: "3080",
+        createdAt: 1,
+        attempts: 0,
+      }],
+    },
+  };
+  assert.equal((await importBackup(envelope(legacy, 1))).ok, true);
+  assert.equal((await match(["301", "302", "306"])).length, 3);
+  assert.ok(
+    (await send({ type: "pendingOverridesList" })).pending.some((row) =>
+      row.userId === "306" && row.listId === local
+    ),
+  );
+  assert.ok(
+    (await send({ type: "allowList" })).allowed.some((row) => row.userId === "307"),
+  );
+  assert.ok(
+    (await send({ type: "outboxList" })).outbox.some((row) =>
+      row.userId === "308" && row.tweetId === "3080"
+    ),
+  );
   results.push("备份完整合并、幂等、旧格式、加密及失败回滚");
 
   // 4. 在线采纳保留停用状态；启用列表在同一轮同步并按自己的证据提交。
@@ -287,7 +367,7 @@ try {
   assert.equal((await match(["401"])).length, 0);
   await config({ localLists: [localList(local), localList(other)], onlineSubmission: true });
   for (const [listId, tweetId] of [[local, "4001"], [other, "4002"]]) {
-    await send({ type: "submitReport", userId: "402", listIds: [listId], tweetId });
+    await send({ type: "submitBlock", userId: "402", listIds: [listId], tweetId });
   }
   await worker.evaluate(() => {
     qa.reports = [];
@@ -409,18 +489,38 @@ try {
     !document.querySelector("#xlear-dialog-host") && !document.querySelector("[role=alertdialog]")
   );
   assert.equal(await x.locator("[inert]").count(), 0);
-  // 本地保存不能误报平台复核；混合提交时在线失败仍须在实际页面显示。
+  // 「仅屏蔽」直通 X 的原生确认，不写本地列表，也不进待发队列。
   await send({ type: "allow", userId: "6" });
   await send({ type: "updateConfig", patch: { enabled: true } });
   await x.waitForTimeout(200);
+  assert.equal((await send({ type: "localEntriesList", listId: local })).entries.length, 0);
+  assert.equal((await send({ type: "outboxList" })).outbox.length, 0);
   await openBlock();
+  await x.locator("#xlear-dialog-host .sheet").waitFor();
+  await x.locator("#xlear-dialog-host .block-only").click();
+  await x.waitForFunction(() =>
+    !document.querySelector("#xlear-dialog-host") && !document.querySelector("[role=alertdialog]")
+  );
+  assert.equal((await send({ type: "localEntriesList", listId: local })).entries.length, 0);
+  assert.equal((await send({ type: "outboxList" })).outbox.length, 0);
+  // 本地保存不能误报平台复核；混合提交时在线失败仍须在实际页面显示。
+  await openBlock();
+  await x.locator("#xlear-dialog-host .sheet").waitFor();
   await x.locator("#xlear-dialog-host input[type=checkbox]").check();
   await x.locator("#xlear-dialog-host .primary").click();
-  const notice = x.locator("[data-xlear-notice] [role=status]");
+  const notice = x.locator(
+    "[data-xlear-notice] [role=status], [data-xlear-notice] [role=alert]",
+  );
   await notice.waitFor();
   assert.match(await notice.innerText(), /Saved to 1 local list/);
   assert.doesNotMatch(await notice.innerText(), /review|submission is off/);
   await x.locator("[data-xlear-notice] button").click();
+  await x.waitForFunction(() => !document.querySelector("[data-xlear-notice]"));
+  // 此前 allow("6") 必须被本次屏蔽自动撤回，帖子立刻被紧凑隐藏条遮罩。
+  await x.locator('article [data-xlear-overlay="hidden"]').waitFor();
+  assert.equal((await send({ type: "allowList" })).allowed.length, 0);
+  await x.locator('article [data-xlear-overlay="hidden"] .xlear-show').click();
+  await x.locator('article [data-xlear-overlay="rehide"]').waitFor();
   await worker.evaluate(() => {
     qa.reportsOffline = true;
   });
@@ -441,10 +541,15 @@ try {
   assert.match(await notice.innerText(), /queued/);
   assert.doesNotMatch(await notice.innerText(), /waiting for review/);
   await x.locator("[data-xlear-notice] button").click();
+  await x.waitForFunction(() => !document.querySelector("[data-xlear-notice]"));
   await worker.evaluate(async () => {
     await chrome.storage.local.remove("accountKey");
     qa.accountOffline = true;
   });
+  if (await x.locator('article [data-xlear-overlay="hidden"]').count()) {
+    await x.locator('article [data-xlear-overlay="hidden"] .xlear-show').click();
+    await x.locator('article [data-xlear-overlay="rehide"]').waitFor();
+  }
   await openBlock();
   await x.locator("#xlear-dialog-host .reuse").click();
   await x.locator("#xlear-dialog-host .primary").click();
@@ -457,9 +562,9 @@ try {
   assert.deepEqual(errors, []);
   await writeFile(
     `${output}/results.json`,
-    JSON.stringify({ pass: true, workflows: results }, null, 2),
+    JSON.stringify({ pass: true, errors, workflows: results }, null, 2),
   );
-  console.log(JSON.stringify({ pass: true, workflows: results }, null, 2));
+  console.log(JSON.stringify({ pass: true, errors, workflows: results }, null, 2));
 } finally {
   await context.close();
   await rm(profile, { recursive: true, force: true });

@@ -510,11 +510,16 @@ export function installFilter(deps: FilterDeps): FilterHandle {
     const menu = document.createElement("div");
     menu.className = "card-menu";
     menu.setAttribute("role", "menu");
-    const addButton = (label: string, action: () => Promise<void>) => {
+    const addButton = (
+      actionName: string,
+      label: string,
+      action: () => Promise<void>,
+    ) => {
       const item = document.createElement("button");
       item.type = "button";
       item.className = "menu-item";
       item.setAttribute("role", "menuitem");
+      item.setAttribute("data-action", actionName);
       item.textContent = label;
       item.addEventListener("click", (event) => {
         event.preventDefault();
@@ -525,13 +530,16 @@ export function installFilter(deps: FilterDeps): FilterHandle {
       menu.append(item);
     };
     if (options.userId) {
-      addButton(options.strings.neverHide, options.onNeverHide);
+      addButton("allow", options.strings.neverHide, options.onNeverHide);
     }
-    if (options.canBlock) addButton(options.strings.block, options.onBlockOnX);
+    if (options.canBlock) {
+      addButton("block", options.strings.block, options.onBlockOnX);
+    }
     if (options.evidenceHref) {
       const link = document.createElement("a");
       link.className = "menu-item";
       link.setAttribute("role", "menuitem");
+      link.setAttribute("data-action", "evidence");
       link.setAttribute("href", options.evidenceHref);
       link.setAttribute("target", "_blank");
       link.setAttribute("rel", "noreferrer");

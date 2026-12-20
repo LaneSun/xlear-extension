@@ -66,6 +66,7 @@ try {
         const rows = cursor
           ? [{ listId, userId: "2", at: 2 }, {
             listId,
+            version: 2,
             done: true,
             nextCursor: null,
           }]
@@ -129,14 +130,18 @@ try {
   await page.evaluate(() =>
     chrome.runtime.sendMessage({ type: "syncNow", force: true })
   );
-  await page.evaluate(() =>
+  const initialSubmit = await page.evaluate(() =>
     chrome.runtime.sendMessage({
-      type: "addOverlay",
+      type: "submitBlock",
       userId: "3",
       screenName: "qa_local",
+      tweetId: "90001",
       listIds: ["22222222-2222-4222-8222-222222222222"],
     })
   );
+  assert.equal(initialSubmit.localCount, 1);
+  assert.equal(initialSubmit.pendingCount, 0);
+  assert.equal(initialSubmit.submitted, false);
   for (const locale of ["ru", "en", "zh", "ja"]) {
     await page.evaluate(
       (locale) =>
@@ -148,10 +153,11 @@ try {
       for (
         const file of [
           "popup.html",
+          // 全新测试 profile 没有可选 host 权限时停在第一步（连接按钮）；
+          // 页面仍必须有可操作按钮，且语言已按配置写入 documentElement.lang。
           "onboarding.html",
-          ...["general", "lists", "local", "data", "diagnostics"].map((tab) =>
-            "options.html#" + tab
-          ),
+          ...["general", "lists", "accounts", "advanced", "local", "data", "diagnostics"]
+            .map((tab) => "options.html#" + tab),
         ]
       ) {
         await page.goto(`chrome-extension://${id}/${file}`);
@@ -193,26 +199,33 @@ try {
   await page.goto(`chrome-extension://${id}/options.html#general`);
   await page.reload();
   await page.waitForFunction(() => document.documentElement.lang === "en");
-  const toggle = page.getByRole("checkbox", { name: "Online submission" });
+  const toggle = page.getByRole("switch", { name: "Online submission" });
+  assert.equal(await toggle.getAttribute("aria-checked"), "false");
+  assert.equal(await toggle.isDisabled(), false);
   await toggle.click();
   await page.waitForFunction(async () =>
     (await chrome.storage.local.get("config")).config.onlineSubmission === true
   );
-  await page.waitForFunction(() =>
-    document.querySelector(".xl-switch").checked &&
-    !document.querySelector(".xl-switch").disabled
-  );
+  await page.waitForFunction(() => {
+    const sw = document.querySelector(".xl-switch");
+    return sw && sw.getAttribute("aria-checked") === "true" && !sw.disabled;
+  });
+  assert.equal(await toggle.getAttribute("aria-checked"), "true");
+  assert.equal(await toggle.isDisabled(), false);
   await toggle.click();
   await page.waitForFunction(async () =>
     (await chrome.storage.local.get("config")).config.onlineSubmission === false
   );
-  await page.waitForFunction(() =>
-    !document.querySelector(".xl-switch").checked &&
-    !document.querySelector(".xl-switch").disabled
-  );
+  await page.waitForFunction(() => {
+    const sw = document.querySelector(".xl-switch");
+    return sw && sw.getAttribute("aria-checked") === "false" && !sw.disabled;
+  });
+  assert.equal(await toggle.getAttribute("aria-checked"), "false");
+  assert.equal(await toggle.isDisabled(), false);
   await page.reload();
   await page.waitForFunction(() => document.querySelector("select"));
-  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await toggle.getAttribute("aria-checked"), "false");
+  assert.equal(await toggle.isDisabled(), false);
   await page.locator("select").selectOption("ru");
   await page.waitForFunction(() => document.documentElement.lang === "ru");
   assert.equal(
@@ -221,10 +234,52 @@ try {
     ),
     "ru",
   );
+  await page.waitForTimeout(120);
   await page.screenshot({
     path: path.join(output, "extension-settings-mobile.png"),
     fullPage: true,
   });
+  // 语言切回英文，补充手机与桌面两种视口下的主要页面截图。
+  await page.evaluate(() =>
+    chrome.runtime.sendMessage({
+      type: "updateConfig",
+      patch: { locale: "en", onlineSubmission: false },
+    })
+  );
+  const screenshots = [
+    ["popup-en.png", "popup.html"],
+    ["options-lists-en.png", "options.html#lists"],
+    ["options-accounts-en.png", "options.html#accounts"],
+    ["options-general-en.png", "options.html#general"],
+    ["options-advanced-en.png", "options.html#advanced"],
+    ["onboarding-en.png", "onboarding.html"],
+  ];
+  for (
+    const [label, width, height] of [
+      ["mobile", 390, 844],
+      ["desktop", 1280, 800],
+    ]
+  ) {
+    await page.setViewportSize({ width, height });
+    for (const [name, file] of screenshots) {
+      await page.goto(`chrome-extension://${id}/${file}`);
+      await page.waitForFunction(() =>
+        document.querySelector("#app button") &&
+        document.documentElement.lang === "en"
+      );
+      await page.waitForTimeout(120);
+      await page.screenshot({
+        path: path.join(output, name.replace(/\.png$/, `-${label}.png`)),
+        fullPage: true,
+      });
+      if (label === "desktop") {
+        await page.screenshot({
+          path: path.join(output, name),
+          fullPage: true,
+        });
+      }
+    }
+  }
   await page.goto(`chrome-extension://${id}/options.html#lists`);
   const localRow = page.locator(".xl-list-row").filter({
     hasText: "QA local list",
@@ -294,9 +349,9 @@ try {
     Promise.all(
       ["4", "5"].map((userId) =>
         chrome.runtime.sendMessage({
-          type: "submitReport",
+          type: "submitBlock",
           userId,
-          tweetId: "10" + userId,
+          tweetId: "90001",
           listIds: ["11111111-1111-4111-8111-111111111111"],
         })
       ),
@@ -323,6 +378,7 @@ try {
     JSON.stringify(
       {
         pass: true,
+        errors,
         layouts: rows.length,
         syncEntries: sync.entries,
         snapshotRequests: calls.filter((c) => c.path.endsWith("/snapshot")),
@@ -332,6 +388,11 @@ try {
         localText,
         inactiveListsExcluded: true,
         concurrentReports: concurrent,
+        screenshots: screenshots.flatMap(([name]) => [
+          name,
+          name.replace(/\.png$/, "-mobile.png"),
+          name.replace(/\.png$/, "-desktop.png"),
+        ]),
         rows,
       },
       null,

@@ -396,6 +396,41 @@ describe("shared components", () => {
     click(buttonByText(root, "Confirm")!);
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
+
+  it("ConfirmModal blocks wheel events on backdrop outside .xl-modal", () => {
+    const root = mount(
+      <ConfirmModal
+        open
+        title="Scroll lock"
+        body="Body"
+        confirmLabel="OK"
+        cancelLabel="Cancel"
+        onConfirm={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    const backdrop = root.querySelector<HTMLElement>(".xl-modal-backdrop")!;
+    const dialog = root.querySelector<HTMLElement>(".xl-modal")!;
+    const backdropWheel = new WheelEvent("wheel", {
+      deltaY: 120,
+      bubbles: true,
+      cancelable: true,
+    });
+    backdrop.dispatchEvent(backdropWheel);
+    expect(backdropWheel.defaultPrevented).toBe(true);
+
+    // .xl-modal 有剩余可滚动空间时放行内部滚轮
+    Object.defineProperty(dialog, "scrollHeight", { value: 400, configurable: true });
+    Object.defineProperty(dialog, "clientHeight", { value: 200, configurable: true });
+    Object.defineProperty(dialog, "scrollTop", { value: 50, configurable: true });
+    const innerWheel = new WheelEvent("wheel", {
+      deltaY: 40,
+      bubbles: true,
+      cancelable: true,
+    });
+    dialog.dispatchEvent(innerWheel);
+    expect(innerWheel.defaultPrevented).toBe(false);
+  });
 });
 
 describe("PopupApp", () => {
