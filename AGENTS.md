@@ -141,14 +141,14 @@ docs/screenshots/ README 用的界面截图
 
 ## 依赖版本
 
-`wxt@0.21`、`preact@10.29`、`@preact/signals@2.11`、`@preact/preset-vite@2.10`、`tailwindcss@4.3`、
-`lucide-preact@1.47`、`idb@8`；构建需要 Node 22+ 与 pnpm。
+`wxt@0.21`、`preact@10.29`、`@preact/signals@2.11`、`@preact/preset-vite@2.10`、
+`lucide-preact@1.47`、`idb@8`、`vitest@5.1`；构建需要 Node 22+ 与 pnpm。
 
 ## 仓库状态
 
-- 版本 0.6.1，发布标签 `v0.6.1`（Release 附 `-chrome.zip`、`.xpi`、`.crx`、`-sources.zip`、`updates.xml` 与 `SHA256SUMS`）。
-  Chrome 与 Firefox 构建通过，`pnpm run compile` 干净。
-- 0.6.1 的内容：本地与在线名单协调、备份合并与回滚、证据归属、回执、桌面与手机滚动定位及过期菜单操作修复；上架 AMO 由 `amo-listed` 工作流自动提交。
+- 版本 0.7.0，发布标签 `v0.7.0`（Release 附 `-chrome.zip`、`.xpi`、`.crx`、`-sources.zip`、`updates.xml` 与 `SHA256SUMS`）。
+  Chrome 与 Firefox 构建通过，`pnpm run compile` 干净，`pnpm run test` 全绿（165 条）。
+- 0.7.0 的内容：IDB v2 存储拆分与无损迁移、后台权限网关与 v2 协议、双端 X 适配与三层身份提取、非侵入滚动锁（修复非首屏弹窗滚动重载）、Shadow DOM 紧凑隐藏条与可逆展开/重藏、恢复「仅屏蔽」与去 Tailwind 全界面重设计；上架 AMO 由 `amo-listed` 工作流自动提交。
 - crx 自动更新（`updates.xml`）自 v0.4.0 起并入 main；自托管用的 unlisted 签名已注释掉
   （各版本走 listed，两个通道对同一版本号只能提交一次，见「发版」）。
 - 隐藏状态以帖子为单位；独占格子额外保留 `data-xlear-cell-hidden` 与卡片高度，保证重建时不会突然撑开。同格有多个作者时不能整格隐藏；新版移动页没有格子，直接在帖子上压缩。**不要用 `display:none`** —— 原节点留在布局中；原始子树设为透明与 inert，避免带 z-index 的头像或媒体穿透遮罩，恢复时保留原有 aria/inert 状态。高度由 ResizeObserver 测量，不播放反复重建的过渡动画。
