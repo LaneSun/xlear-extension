@@ -1,11 +1,12 @@
-/** 弹窗与设置页共用的小组件。图标统一从 lucide 取，尺寸与线宽由 Icon 兜住。 */
+/** 弹窗、选项页与首启页共用的小组件。图标统一从 lucide 取，尺寸与线宽由 Icon 兜住。 */
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { lockPageScroll } from "./scroll-lock.ts";
 import type { ListSummary } from "../../contract/types.ts";
 import { Ellipsis, ListPlus, type LucideIcon, type LucideProps, Search, X } from "lucide-preact";
 import { t } from "../i18n.ts";
 import type { LocalListRow } from "../core/messaging.ts";
+import type { Toast } from "./store.ts";
 // 叶子模块按相对路径引入：页面与内容脚本都不该被 contract/mod.ts 的整桶依赖拖累。
 import {
   LOGO_SHIELD,
@@ -40,11 +41,11 @@ export function Icon(
  * - 盾牌用 `currentColor` 填充，X 是镂空（透明）的：深色背景下就是"白盾 + 黑 X"，
  *   亮色背景下 currentColor 变黑，自动成为"黑盾 + 白 X"（即反色）。
  * - X 的上下缘是平的（只按水平线裁切），左右保持笔画自身的尖角，与 X 的官方字形一致。
- *   注意 45° 交叉 + 水平裁切时，X 的宽度天然等于"高度 + 笔画 × √2"，所以笔画越细越显窄。
+ * - SVG 的 clip/mask id 用 useId() 生成：组件重渲染不会换 id，同一页多个实例也不会互相顶掉。
  */
 export function Logo({ size = 24 }: { size?: number }) {
-  // 每个实例用独立的 mask/clip id，同一页放多个 Logo 也不会互相顶掉。
-  const id = `xlear-logo-${++logoSeq}`;
+  const rawId = useId();
+  const id = rawId.replace(/[^A-Za-z0-9_-]/g, "-");
   return (
     <svg
       width={size}
@@ -86,9 +87,6 @@ export function Logo({ size = 24 }: { size?: number }) {
   );
 }
 
-/** 每个实例用独立的 mask/clip id。 */
-let logoSeq = 0;
-
 export function Card(
   props: {
     title?: string;
@@ -96,26 +94,23 @@ export function Card(
     icon?: LucideIcon;
     /** 标题右上角的操作（例如「立即同步」）：与标题同行、靠右。 */
     action?: ComponentChildren;
+    danger?: boolean;
     children: ComponentChildren;
   },
 ) {
   return (
-    <section class="xl-card" style="margin-bottom: 16px;">
+    <section class={props.danger ? "xl-card xl-danger-card" : "xl-card"}>
       {props.title && (
-        <h2 style="margin: 0 0 4px; font-size: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-          {props.icon && <Icon icon={props.icon} size={16} class="xl-muted" />}
-          {props.title}
-          {props.action && (
-            <span style="margin-left: auto; display: inline-flex;">
-              {props.action}
-            </span>
-          )}
-        </h2>
+        <div class="xl-card-head">
+          <h2 class="xl-card-title">
+            {props.icon && <Icon icon={props.icon} size={16} class="xl-muted" />}
+            {props.title}
+          </h2>
+          {props.action && <div class="xl-card-action">{props.action}</div>}
+        </div>
       )}
       {props.subtitle && (
-        <p class="xl-muted" style="margin: 0 0 12px; font-size: 13px;">
-          {props.subtitle}
-        </p>
+        <p class="xl-card-subtitle xl-muted">{props.subtitle}</p>
       )}
       {props.children}
     </section>
@@ -132,20 +127,14 @@ export function Row(
 ) {
   return (
     <div class="xl-row">
-      <div style="min-width: 0;">
-        <div style="font-weight: 600; display: flex; align-items: center; gap: 6px;">
+      <div class="xl-row-main">
+        <div class="xl-row-label">
           {props.icon && <Icon icon={props.icon} size={15} class="xl-muted" />}
           {props.label}
         </div>
-        {props.hint && (
-          <div class="xl-muted" style="font-size: 12px; margin-top: 2px;">
-            {props.hint}
-          </div>
-        )}
+        {props.hint && <div class="xl-row-hint xl-muted">{props.hint}</div>}
       </div>
-      <div class="xl-row-actions">
-        {props.children}
-      </div>
+      <div class="xl-row-actions">{props.children}</div>
     </div>
   );
 }
@@ -154,17 +143,10 @@ export function Field(
   props: { label: string; hint?: string; children: ComponentChildren },
 ) {
   return (
-    <label style="display: block; margin-bottom: 12px;">
-      <span style="display: block; font-weight: 600; margin-bottom: 4px;">
-        {props.label}
-      </span>
+    <label class="xl-field">
+      <span class="xl-field-label">{props.label}</span>
       {props.hint && (
-        <span
-          class="xl-muted"
-          style="display: block; font-size: 12px; margin-bottom: 6px;"
-        >
-          {props.hint}
-        </span>
+        <span class="xl-field-hint">{props.hint}</span>
       )}
       {props.children}
     </label>
@@ -173,7 +155,7 @@ export function Field(
 
 export function Chip(
   props: {
-    tone?: "accent" | "danger" | "success";
+    tone?: "accent" | "danger" | "success" | "warn";
     children: ComponentChildren;
   },
 ) {
@@ -184,43 +166,221 @@ export function Chip(
 export function Banner(
   props: {
     tone: "info" | "error" | "success" | "warn";
+    onDismiss?: () => void;
     children: ComponentChildren;
   },
 ) {
-  const color = props.tone === "error"
-    ? "var(--danger)"
-    : props.tone === "success"
-    ? "var(--success)"
-    : props.tone === "warn"
-    ? "var(--warning)"
-    : "var(--accent)";
+  const role = props.tone === "error" || props.tone === "warn"
+    ? "alert"
+    : "status";
   return (
-    <div
-      style={{
-        border: `1px solid ${color}`,
-        color,
-        borderRadius: "12px",
-        padding: "10px 12px",
-        marginBottom: "12px",
-        fontSize: "13px",
-        lineHeight: "18px",
-        wordBreak: "break-word",
-      }}
-    >
-      {props.children}
+    <div class={`xl-banner xl-banner-${props.tone}`} role={role}>
+      <div class="xl-banner-body">{props.children}</div>
+      {props.onDismiss && (
+        <button
+          type="button"
+          class="xl-icon-btn xl-banner-close"
+          aria-label={t("common.close")}
+          onClick={props.onDismiss}
+        >
+          <Icon icon={X} size={14} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function ToastHost(
+  props: { toast: Toast | null; onDismiss: () => void },
+) {
+  const toast = props.toast;
+  if (!toast) return null;
+  const role = toast.tone === "error" || toast.tone === "warn"
+    ? "alert"
+    : "status";
+  return (
+    <div class={`xl-toast xl-toast-${toast.tone}`} role={role}>
+      <span>{toast.text}</span>
+      <button
+        type="button"
+        class="xl-icon-btn xl-toast-dismiss"
+        aria-label={t("common.close")}
+        onClick={props.onDismiss}
+      >
+        <Icon icon={X} size={14} />
+      </button>
     </div>
   );
 }
 
 export function Spinner(props: { label?: string }) {
-  return <span class="xl-muted" style="font-size: 13px;">{props.label ?? "…"}</span>;
+  return (
+    <span class="xl-spinner-wrap" role="status">
+      <span class="xl-spinner" aria-hidden="true" />
+      {props.label && <span>{props.label}</span>}
+    </span>
+  );
 }
 
+export function Switch(props: {
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      class="xl-switch"
+      aria-checked={props.checked}
+      aria-label={props.label}
+      disabled={props.disabled}
+      onClick={() => props.onChange(!props.checked)}
+    />
+  );
+}
+
+/* ------------------------------ 模态框骨架 ------------------------------ */
+
+function ModalLayer(
+  props: {
+    title: string;
+    onClose: () => void;
+    children: ComponentChildren;
+  },
+) {
+  const backdrop = useRef<HTMLDivElement>(null);
+  const onClose = useRef(props.onClose);
+  onClose.current = props.onClose;
+
+  useLayoutEffect(() => {
+    const host = backdrop.current;
+    if (!host) return;
+    const previous = document.activeElement;
+    const unlock = lockPageScroll({
+      allowScrollInside: (_target, path) => path.includes(host),
+    });
+    const inert = new Map<Element, boolean>();
+    // 弹窗位于组件树内：逐层隔离兄弟节点，不把弹窗自己的祖先设为 inert。
+    for (let node: Element = host; node.parentElement; node = node.parentElement) {
+      for (const sibling of node.parentElement.children) {
+        if (sibling === node) continue;
+        inert.set(sibling, sibling.hasAttribute("inert"));
+        sibling.setAttribute("inert", "");
+      }
+      if (node.parentElement === document.body) break;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        onClose.current();
+      } else if (event.key === "Tab") {
+        const nodes = [
+          ...host.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]',
+          ),
+        ];
+        if (!nodes.length) return;
+        const index = nodes.indexOf(document.activeElement as HTMLElement);
+        const next = event.shiftKey
+          ? (index <= 0 ? nodes.length - 1 : index - 1)
+          : (index + 1) % nodes.length;
+        event.preventDefault();
+        nodes[next]?.focus();
+      }
+    };
+    host.querySelector<HTMLElement>(
+      'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]',
+    )?.focus({ preventScroll: true });
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      for (const [node, value] of inert) node.toggleAttribute("inert", value);
+      unlock();
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
+  return (
+    <div
+      ref={backdrop}
+      class="xl-modal-backdrop"
+      onClick={() => onClose.current()}
+    >
+      <div
+        class="xl-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.title}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div class="xl-modal-head">
+          <h3 class="xl-modal-title">{props.title}</h3>
+          <button
+            type="button"
+            class="xl-icon-btn"
+            aria-label={t("common.close")}
+            onClick={() => onClose.current()}
+          >
+            <Icon icon={X} size={18} />
+          </button>
+        </div>
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
+export function ConfirmModal(
+  props: {
+    open: boolean;
+    title: string;
+    body: ComponentChildren;
+    confirmLabel: string;
+    cancelLabel: string;
+    tone?: "danger" | "primary";
+    busy?: boolean;
+    onConfirm: () => void | Promise<void>;
+    onCancel: () => void;
+  },
+) {
+  if (!props.open) return null;
+  return (
+    <ModalLayer title={props.title} onClose={props.onCancel}>
+      <div class="xl-modal-body">{props.body}</div>
+      <div class="xl-modal-actions">
+        <button
+          type="button"
+          class="xl-btn xl-btn-ghost"
+          disabled={props.busy}
+          onClick={props.onCancel}
+        >
+          {props.cancelLabel}
+        </button>
+        <button
+          type="button"
+          class={props.tone === "danger"
+            ? "xl-btn xl-btn-danger"
+            : "xl-btn xl-btn-primary"}
+          disabled={props.busy}
+          onClick={() => void props.onConfirm()}
+        >
+          {props.confirmLabel}
+        </button>
+      </div>
+    </ModalLayer>
+  );
+}
+
+/* ------------------------------ 订阅列表选择 ------------------------------ */
+
 /**
- * 订阅列表选择器：选项页与欢迎页共用同一份实现（含搜索），两处观感与行为一致。
- *
- * 只展示**服务器上的**列表：本地列表有自己的区块（`LocalListsPanel`），
- * 它的条目不在服务器、也不该混进"订阅"这个概念里。
+ * 订阅列表选择器：选项页与欢迎页共用同一份实现（含搜索与预览链接），
+ * 两处观感与行为一致。只展示服务器上的列表；本地列表有自己的区块。
  */
 export function ListPicker(
   props: {
@@ -228,6 +388,9 @@ export function ListPicker(
     isSelected: (listId: string) => boolean;
     onToggle: (listId: string, checked: boolean) => void;
     busy?: boolean;
+    busyIds?: ReadonlySet<string>;
+    previewBaseUrl?: string;
+    locale?: string;
     /** 一个列表都没有时的文案（与"搜索无结果"区分开）。 */
     emptyText: string;
   },
@@ -264,12 +427,14 @@ export function ListPicker(
         )
         : visible.map((list) => {
           const checked = props.isSelected(list.id);
+          const busy = Boolean(props.busy) ||
+            Boolean(props.busyIds?.has(list.id));
           return (
             <label key={list.id} class="xl-list-row">
               <input
                 type="checkbox"
                 checked={checked}
-                disabled={props.busy}
+                disabled={busy}
                 onChange={(event) =>
                   props.onToggle(
                     list.id,
@@ -287,6 +452,17 @@ export function ListPicker(
                   <Chip>
                     {t("list.entries", { n: list.entryCount.toLocaleString() })}
                   </Chip>
+                  {props.previewBaseUrl && (
+                    <a
+                      class="xl-list-preview"
+                      href={`${props.previewBaseUrl}/lists/${list.id}?lang=${props.locale ?? "en"}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      {t("options.lists.preview")}
+                    </a>
+                  )}
                 </span>
                 <span class="xl-list-reason">{list.reason}</span>
               </span>
@@ -295,6 +471,19 @@ export function ListPicker(
         })}
     </>
   );
+}
+
+/** 仅放行 http/https 外链，防止导入数据里的异常协议（如 javascript:）进入 href。 */
+export function safeExternalUrl(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:"
+      ? parsed.toString()
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /** 一个本地列表里的账号；与本地覆盖里的一条记录对应。 */
@@ -381,87 +570,23 @@ function EntriesDialog(
   },
 ) {
   const title = t("lists.entries.title", { name: props.name });
-  const backdrop = useRef<HTMLDivElement>(null);
-  const onClose = useRef(props.onClose);
-  onClose.current = props.onClose;
-  useLayoutEffect(() => {
-    const host = backdrop.current;
-    if (!host) return;
-    const previous = document.activeElement;
-    const unlock = lockPageScroll();
-    const inert = new Map<Element, boolean>();
-    // 弹窗位于组件树内：逐层隔离兄弟节点，不把弹窗自己的祖先设为 inert。
-    for (let node: Element = host; node.parentElement; node = node.parentElement) {
-      for (const sibling of node.parentElement.children) {
-        if (sibling === node) continue;
-        inert.set(sibling, sibling.hasAttribute("inert"));
-        sibling.setAttribute("inert", "");
-      }
-      if (node.parentElement === document.body) break;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        onClose.current();
-      } else if (event.key === "Tab") {
-        const nodes = [
-          ...host.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], [tabindex="0"]'),
-        ];
-        if (!nodes.length) return;
-        const index = nodes.indexOf(document.activeElement as HTMLElement);
-        const next = event.shiftKey
-          ? (index <= 0 ? nodes.length - 1 : index - 1)
-          : (index + 1) % nodes.length;
-        event.preventDefault();
-        nodes[next]?.focus();
-      }
-    };
-    host.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown, true);
-      for (const [node, value] of inert) node.toggleAttribute("inert", value);
-      unlock();
-      if (previous instanceof HTMLElement && previous.isConnected) {
-        previous.focus({ preventScroll: true });
-      }
-    };
-  }, []);
-
   return (
-    <div ref={backdrop} class="xl-modal-backdrop" onClick={props.onClose}>
-      <div
-        class="xl-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div class="xl-modal-head">
-          <h3 class="xl-modal-title">{title}</h3>
-          <button
-            type="button"
-            class="xl-icon-btn"
-            aria-label={t("common.close")}
-            onClick={props.onClose}
-          >
-            <Icon icon={X} size={18} />
-          </button>
-        </div>
-        {props.loading
-          ? <Spinner />
-          : props.entries.length === 0
-          ? <p class="xl-list-empty">{t("lists.entries.empty")}</p>
-          : (
-            <ul class="xl-entry-list">
-              {props.entries.map((entry) => (
+    <ModalLayer title={title} onClose={props.onClose}>
+      {props.loading
+        ? <Spinner />
+        : props.entries.length === 0
+        ? <p class="xl-list-empty">{t("lists.entries.empty")}</p>
+        : (
+          <ul class="xl-entry-list">
+            {props.entries.map((entry) => {
+              const href = safeExternalUrl(entry.tweetUrl);
+              return (
                 <li key={entry.userId} class="xl-entry-row">
                   <span class="xl-entry-name">
-                    {entry.tweetUrl
+                    {href
                       ? (
                         <a
-                          href={entry.tweetUrl}
+                          href={href}
                           target="_blank"
                           rel="noreferrer"
                         >
@@ -479,16 +604,12 @@ function EntriesDialog(
                     {t("options.overlay.remove")}
                   </button>
                 </li>
-              ))}
-            </ul>
-          )}
-        {props.error.length > 0 && (
-          <p class="xl-muted" style="margin: 0; font-size: 12px;">
-            {props.error}
-          </p>
+              );
+            })}
+          </ul>
         )}
-      </div>
-    </div>
+      {props.error.length > 0 && <p class="xl-error-text">{props.error}</p>}
+    </ModalLayer>
   );
 }
 
@@ -525,6 +646,7 @@ export function LocalListsPanel(
   const [entries, setEntries] = useState<LocalListEntry[]>([]);
   const [entriesLoading, setEntriesLoading] = useState(false);
   const [entriesError, setEntriesError] = useState("");
+  const [deleting, setDeleting] = useState<LocalListRow | null>(null);
 
   async function run(action: () => void | Promise<void>): Promise<void> {
     setError("");
@@ -667,15 +789,7 @@ export function LocalListsPanel(
                           {
                             label: t("lists.mine.delete"),
                             tone: "danger",
-                            onSelect: () => {
-                              if (
-                                globalThis.confirm(
-                                  t("lists.mine.deleteConfirm"),
-                                )
-                              ) {
-                                void run(() => props.onDelete(row.id));
-                              }
-                            },
+                            onSelect: () => setDeleting(row),
                           },
                         ]}
                       />
@@ -736,11 +850,7 @@ export function LocalListsPanel(
               {t("lists.create")}
             </button>
           )}
-        {error.length > 0 && (
-          <p class="xl-muted" style="margin: 8px 0 0; font-size: 12px;">
-            {error}
-          </p>
-        )}
+        {error.length > 0 && <p class="xl-error-text">{error}</p>}
       </Card>
       {viewingRow && (
         <EntriesDialog
@@ -753,6 +863,21 @@ export function LocalListsPanel(
           onClose={() => setViewing("")}
         />
       )}
+      <ConfirmModal
+        open={deleting !== null}
+        title={t("lists.mine.delete")}
+        body={t("lists.mine.deleteConfirm")}
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        tone="danger"
+        busy={props.busy}
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => {
+          const target = deleting;
+          if (!target) return;
+          return run(() => props.onDelete(target.id)).then(() => setDeleting(null));
+        }}
+      />
     </>
   );
 }

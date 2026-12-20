@@ -1,7 +1,9 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+import preact from "@preact/preset-vite";
 
 export default defineConfig({
+  plugins: [preact()],
   resolve: {
     alias: [
       {
@@ -13,6 +15,6 @@ export default defineConfig({
   test: {
     environment: "node",
     setupFiles: ["./tests/setup.ts"],
-    include: ["tests/**/*.test.ts"],
+    include: ["tests/**/*.test.{ts,tsx}"],
   },
 });

@@ -41,6 +41,10 @@ let tabMessageHandler: (
   tabId: number,
   message: unknown,
 ) => unknown | Promise<unknown> = () => undefined;
+let runtimeMessageHandler: (
+  message: unknown,
+) => unknown | Promise<unknown> = () => undefined;
+const openOptionsCalls: number[] = [];
 
 const storageLocal = {
   get: (async (keys?: string | string[] | Record<string, unknown> | null) => {
@@ -126,6 +130,12 @@ export const browser = {
     onMessage: { addListener: (_listener: unknown) => {} },
     onInstalled: { addListener: (_listener: unknown) => {} },
     onStartup: { addListener: (_listener: unknown) => {} },
+    async sendMessage(message: unknown): Promise<unknown> {
+      return await runtimeMessageHandler(message);
+    },
+    async openOptionsPage(): Promise<void> {
+      openOptionsCalls.push(Date.now());
+    },
   },
   tabs: {
     async query(): Promise<unknown[]> {
@@ -154,6 +164,8 @@ export function resetBrowserMock(): void {
   mockRuntimeBase = "chrome-extension://test-ext-id/";
   mockTabs = [];
   tabMessageHandler = () => undefined;
+  runtimeMessageHandler = () => undefined;
+  openOptionsCalls.length = 0;
 }
 
 export function setMockUiLanguage(language: string): void {
@@ -203,6 +215,16 @@ export function setMockTabMessageHandler(
   fn: (tabId: number, message: unknown) => unknown | Promise<unknown>,
 ): void {
   tabMessageHandler = fn;
+}
+
+export function setMockRuntimeMessageHandler(
+  fn: (message: unknown) => unknown | Promise<unknown>,
+): void {
+  runtimeMessageHandler = fn;
+}
+
+export function getOpenOptionsCalls(): number[] {
+  return [...openOptionsCalls];
 }
 
 export function getSentTabMessages(): SentTabMessage[] {

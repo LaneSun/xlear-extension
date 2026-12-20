@@ -1,73 +1,369 @@
-@import "tailwindcss";
-
 /*
- * 与网站一致的视觉基调。扩展的弹窗与设置页独立成页，
- * 因此这里不复用 X 的样式，只沿用同一套颜色与圆角。
+ * Xlear 扩展页面（弹窗 / 选项 / 首启）的统一设计系统。
+ * 颜色与 src/x/theme.ts 的 X 调色板 1:1 对齐；不再依赖 Tailwind。
  */
 :root {
-  --bg: #ffffff;
-  --bg-elevated: #f7f9f9;
-  --panel: #ffffff;
-  --border: #eff3f4;
-  --text: #0f1419;
-  --muted: #536471;
-  --accent: #1d9bf0;
-  --accent-hover: #1a8cd8;
-  --danger: #f4212e;
-  --success: #00ba7c;
-  /* 提醒色：偏暗的琥珀，白底上当作文字与边框都读得清（不是 X 的亮黄）。 */
-  --warning: #b45309;
+  --xl-bg: #ffffff;
+  --xl-panel: #ffffff;
+  --xl-elevated: #f7f9f9;
+  --xl-text: #0f1419;
+  --xl-muted: #536471;
+  --xl-border-subtle: #e6ecef;
+  --xl-border-control: #7c8b96;
+  --xl-accent: #1d9bf0;
+  --xl-accent-hover: #1a8cd8;
+  --xl-danger: #f4212e;
+  --xl-danger-hover: #dc1e29;
+  --xl-success: #008a5c;
+  --xl-warning: #b45309;
+  --xl-mask: rgba(0, 0, 0, 0.45);
+  --xl-font: TwitterChirp, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, Helvetica, Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #000000;
-    --bg-elevated: #16181c;
-    --panel: #16181c;
-    --border: #2f3336;
-    --text: #e7e9ea;
-    --muted: #71767b;
-    --warning: #f0b429;
+    --xl-bg: #000000;
+    --xl-panel: #16181c;
+    --xl-elevated: #1e2126;
+    --xl-text: #e7e9ea;
+    --xl-muted: #8b98a5;
+    --xl-border-subtle: #2f3336;
+    --xl-border-control: #536471;
+    --xl-accent: #1d9bf0;
+    --xl-accent-hover: #1a8cd8;
+    --xl-danger: #f4212e;
+    --xl-danger-hover: #dc1e29;
+    --xl-success: #00ba7c;
+    --xl-warning: #f0b429;
+    --xl-mask: rgba(91, 112, 131, 0.45);
   }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 html,
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: TwitterChirp, -apple-system, BlinkMacSystemFont, "Segoe UI",
-    Roboto, Helvetica, Arial,
-    "PingFang SC", "Microsoft YaHei", sans-serif;
+  padding: 0;
+  background: var(--xl-bg);
+  color: var(--xl-text);
+  font-family: var(--xl-font);
   font-size: 14px;
+  line-height: 1.45;
+  -webkit-text-size-adjust: 100%;
 }
 
-.xl-card {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 16px;
+body {
+  background: var(--xl-bg);
+  overflow-x: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+a {
+  color: var(--xl-accent);
 }
 
 .xl-muted {
-  color: var(--muted);
+  color: var(--xl-muted);
 }
+
+.xl-icon {
+  flex: none;
+}
+
+/* ------------------------------ 页面骨架 ------------------------------ */
+
+.xl-popup {
+  width: min(340px, 100vw);
+  margin: 0 auto;
+  padding: 14px 16px;
+}
+
+.xl-page {
+  max-width: 780px;
+  width: 100%;
+  margin: 0 auto;
+  padding: clamp(14px, 4vw, 26px);
+}
+
+.xl-onboarding {
+  max-width: 640px;
+  width: 100%;
+  margin: 0 auto;
+  padding: clamp(16px, 4vw, 32px);
+}
+
+.xl-page-head,
+.xl-popup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.xl-page-head {
+  margin-bottom: 14px;
+}
+
+.xl-popup-head {
+  margin-bottom: 12px;
+}
+
+.xl-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.xl-page-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 22px;
+  font-weight: 800;
+}
+
+.xl-page-subtitle {
+  margin: 2px 0 0;
+  font-size: 13px;
+}
+
+.xl-body-text {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--xl-muted);
+}
+
+.xl-error-text {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--xl-danger);
+  overflow-wrap: anywhere;
+}
+
+.xl-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.xl-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ------------------------------ 卡片 / 行 ------------------------------ */
+
+.xl-card {
+  min-width: 0;
+  background: var(--xl-panel);
+  border: 1px solid var(--xl-border-subtle);
+  border-radius: 16px;
+  padding: 16px;
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+
+.xl-danger-card {
+  border-color: color-mix(in srgb, var(--xl-danger) 45%, var(--xl-border-subtle));
+  background: color-mix(in srgb, var(--xl-danger) 5%, var(--xl-panel));
+}
+
+.xl-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.xl-card-title {
+  margin: 0;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.xl-card-action {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.xl-card-subtitle {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.xl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.xl-card .xl-row + .xl-row,
+.xl-card .xl-row + .xl-entry-row,
+.xl-card .xl-entry-row + .xl-row {
+  border-top: 1px solid var(--xl-border-subtle);
+}
+
+.xl-row-main {
+  min-width: 0;
+}
+
+.xl-row-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.xl-row-hint {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.xl-row-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+
+/* ------------------------------ 表单 ------------------------------ */
+
+.xl-field {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.xl-field-label {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.xl-field-hint {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--xl-muted);
+}
+
+.xl-input,
+.xl-select,
+.xl-textarea {
+  width: 100%;
+  min-width: 0;
+  background: var(--xl-bg);
+  border: 1px solid var(--xl-border-control);
+  border-radius: 12px;
+  padding: 10px 12px;
+  color: var(--xl-text);
+  font: inherit;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.xl-textarea {
+  resize: vertical;
+  min-height: 84px;
+}
+
+.xl-input:focus-visible,
+.xl-select:focus-visible,
+.xl-textarea:focus-visible {
+  border-color: var(--xl-accent);
+  box-shadow: 0 0 0 1px var(--xl-accent);
+}
+
+.xl-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.xl-password-wrap {
+  position: relative;
+}
+
+.xl-password-wrap .xl-input {
+  padding-right: 44px;
+}
+
+.xl-password-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.xl-file-btn {
+  position: relative;
+  overflow: hidden;
+}
+
+.xl-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* ------------------------------ 按钮 ------------------------------ */
 
 .xl-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
+  min-width: 0;
   border-radius: 9999px;
   border: 1px solid transparent;
   font-weight: 700;
   font-size: 14px;
+  line-height: 1.2;
   padding: 9px 16px;
   cursor: pointer;
-  transition: background-color 0.15s ease, opacity 0.15s ease;
+  text-decoration: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
 }
 
-/* 小号按钮：用在标题行这类地方，跟 16px 的标题并排也不显笨。 */
 .xl-btn-sm {
   padding: 6px 12px;
   font-size: 13px;
@@ -79,48 +375,59 @@ body {
 }
 
 .xl-btn-primary {
-  background: var(--accent);
+  background: var(--xl-accent);
   color: #ffffff;
 }
 
 .xl-btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: var(--xl-accent-hover);
 }
 
 .xl-btn-ghost {
-  border-color: var(--border);
+  border-color: var(--xl-border-control);
   background: transparent;
-  color: var(--text);
+  color: var(--xl-text);
 }
 
 .xl-btn-ghost:hover:not(:disabled) {
-  background: var(--bg-elevated);
+  background: var(--xl-elevated);
 }
 
 .xl-btn-danger {
-  background: var(--danger);
+  background: var(--xl-danger);
   color: #ffffff;
 }
 
-.xl-input,
-.xl-select,
-.xl-textarea {
-  width: 100%;
-  box-sizing: border-box;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 10px 12px;
-  color: var(--text);
-  font: inherit;
-  outline: none;
+.xl-btn-danger:hover:not(:disabled) {
+  background: var(--xl-danger-hover);
 }
 
-.xl-input:focus,
-.xl-select:focus,
-.xl-textarea:focus {
-  border-color: var(--accent);
+.xl-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--xl-muted);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
+
+.xl-icon-btn:hover:not(:disabled) {
+  background: var(--xl-elevated);
+  color: var(--xl-text);
+}
+
+.xl-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ------------------------------ 标签 / 提示 ------------------------------ */
 
 .xl-chip {
   display: inline-flex;
@@ -130,60 +437,150 @@ body {
   padding: 2px 10px;
   font-size: 12px;
   font-weight: 600;
-  background: var(--bg-elevated);
-  color: var(--muted);
+  background: var(--xl-elevated);
+  color: var(--xl-muted);
+  white-space: nowrap;
 }
 
 .xl-chip-accent {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--xl-accent) 18%, transparent);
+  color: var(--xl-accent);
 }
 
 .xl-chip-danger {
-  background: color-mix(in srgb, var(--danger) 18%, transparent);
-  color: var(--danger);
+  background: color-mix(in srgb, var(--xl-danger) 18%, transparent);
+  color: var(--xl-danger);
 }
 
 .xl-chip-success {
-  background: color-mix(in srgb, var(--success) 18%, transparent);
-  color: var(--success);
+  background: color-mix(in srgb, var(--xl-success) 18%, transparent);
+  color: var(--xl-success);
 }
+
+.xl-chip-warn {
+  background: color-mix(in srgb, var(--xl-warning) 18%, transparent);
+  color: var(--xl-warning);
+}
+
+.xl-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--xl-accent);
+  color: var(--xl-accent);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.xl-banner-info {
+  border-color: var(--xl-accent);
+  color: var(--xl-accent);
+}
+
+.xl-banner-success {
+  border-color: var(--xl-success);
+  color: var(--xl-success);
+}
+
+.xl-banner-warn {
+  border-color: var(--xl-warning);
+  color: var(--xl-warning);
+}
+
+.xl-banner-error {
+  border-color: var(--xl-danger);
+  color: var(--xl-danger);
+}
+
+.xl-banner-close {
+  margin: -4px -4px 0 0;
+  width: 26px;
+  height: 26px;
+  color: currentColor;
+}
+
+/* ------------------------------ 开关 / 加载 ------------------------------ */
 
 .xl-switch {
   appearance: none;
+  flex: none;
+  position: relative;
   width: 44px;
   height: 24px;
+  padding: 0;
+  border: 1.5px solid var(--xl-border-control);
   border-radius: 9999px;
-  background: var(--border);
-  position: relative;
+  background: transparent;
   cursor: pointer;
-  transition: background-color 0.15s ease;
-  flex: none;
-}
-
-.xl-switch:checked {
-  background: var(--accent);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .xl-switch::after {
   content: "";
   position: absolute;
-  top: 2px;
+  top: 50%;
   left: 2px;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 9999px;
   background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transform: translate(0, -50%);
   transition: transform 0.15s ease;
 }
 
-.xl-switch:checked::after {
-  transform: translateX(20px);
+.xl-switch[aria-checked="true"] {
+  background: var(--xl-accent);
+  border-color: var(--xl-accent);
 }
 
-/* ------------------------------ 订阅列表 ------------------------------ */
+.xl-switch[aria-checked="true"]::after {
+  transform: translate(19px, -50%);
+}
 
-/* 搜索：图标叠在输入框内，输入框左侧留出它的位置。 */
+.xl-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.xl-spinner-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--xl-muted);
+  font-size: 13px;
+}
+
+.xl-spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border: 2px solid var(--xl-border-subtle);
+  border-top-color: var(--xl-accent);
+  border-radius: 50%;
+  animation: xl-spin 0.8s linear infinite;
+}
+
+@keyframes xl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xl-spinner {
+    animation-play-state: paused;
+  }
+}
+
+/* ------------------------------ 列表选择 ------------------------------ */
+
 .xl-search {
   position: relative;
   margin-bottom: 12px;
@@ -198,17 +595,27 @@ body {
   left: 11px;
   top: 50%;
   transform: translateY(-50%);
-  color: var(--muted);
+  color: var(--xl-muted);
   pointer-events: none;
 }
 
-/* 每个列表一张行卡片：圆角 + 细描边。是否订阅由勾选框表达，不额外加彩色描边。 */
+.xl-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.xl-search-row .xl-search {
+  flex: 1;
+  min-width: 0;
+}
+
 .xl-list-row {
   display: flex;
   gap: 10px;
   align-items: flex-start;
   padding: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--xl-border-subtle);
   border-radius: 12px;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
@@ -219,21 +626,16 @@ body {
 }
 
 .xl-list-row:hover {
-  background: var(--bg-elevated);
+  background: var(--xl-elevated);
 }
 
-/* 圆形勾选：原生复选框是方的，这里统一成"圆圈 + 勾"。
-   勾是一张内嵌 SVG，放在 inset/margin auto 居中好的方框里 —— 不用"旋转的两条边"：
-   那样旋转前勾的重心在内容框右下，绕中心转 45° 后会偏左偏下（重心偏左 1.4px、偏下 3.5px）。
-   方框尺寸固定，因此不受 box-sizing 影响（页面是 border-box，shadow root 里是 content-box）。
-   注入 X 的理由弹窗有一份等价样式（内容脚本走 shadow root，读不到这张表）。 */
 .xl-list-row input[type="checkbox"] {
   appearance: none;
   flex: none;
   width: 20px;
   height: 20px;
   margin: 1px 0 0;
-  border: 1.5px solid var(--border);
+  border: 1.5px solid var(--xl-border-control);
   border-radius: 50%;
   background: transparent;
   position: relative;
@@ -242,12 +644,12 @@ body {
 }
 
 .xl-list-row:hover input[type="checkbox"]:not(:checked):not(:disabled) {
-  border-color: var(--muted);
+  border-color: var(--xl-accent);
 }
 
 .xl-list-row input[type="checkbox"]:checked {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--xl-accent);
+  border-color: var(--xl-accent);
 }
 
 .xl-list-row input[type="checkbox"]::after {
@@ -286,6 +688,7 @@ body {
 
 .xl-list-name {
   font-weight: 700;
+  overflow-wrap: anywhere;
 }
 
 .xl-list-reason {
@@ -293,48 +696,37 @@ body {
   margin-top: 4px;
   font-size: 13px;
   line-height: 18px;
-  color: var(--muted);
+  color: var(--xl-muted);
+}
+
+.xl-list-preview {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--xl-accent);
+  text-decoration: none;
+}
+
+.xl-list-preview:hover {
+  text-decoration: underline;
 }
 
 .xl-list-empty {
-  /* 下面 12px：空态后面通常直接跟一个按钮（如「创建列表」），贴太紧看着像一坨。 */
   margin: 4px 0 12px;
-  color: var(--muted);
+  color: var(--xl-muted);
   font-size: 14px;
 }
 
-/* 搜索框 + 「创建列表」并列；小屏下按钮不占满整行。 */
-.xl-search-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.xl-search-row .xl-search {
-  flex: 1;
-  min-width: 0;
-}
-.xl-create-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 10px 0 4px;
-}
-.xl-create-actions {
-  display: flex;
-  gap: 8px;
-}
-
-/* 本地列表：行与订阅列表共用 .xl-list-row，整行点击都算勾选，右侧留给「…」。 */
 .xl-list-rows {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-bottom: 12px;
 }
-/* 间距由容器统一给，避免两条规则叠加。 */
+
 .xl-list-rows .xl-list-row + .xl-list-row {
   margin-top: 0;
 }
+
 .xl-list-toggle {
   display: flex;
   flex: 1;
@@ -343,41 +735,34 @@ body {
   align-items: flex-start;
   cursor: pointer;
 }
-/* 编辑态：表单占满整行，勾选框与「…」让位。 */
+
 .xl-list-row > .xl-create-form {
   flex: 1;
   min-width: 0;
   margin: 0;
 }
 
-/* 「…」与它的菜单：靠右、贴住行的上沿，与勾选框同高。 */
+.xl-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+
+.xl-create-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ------------------------------ 菜单 / 弹窗 / 提示条 ------------------------------ */
+
 .xl-menu-wrap {
   position: relative;
   flex: none;
   margin-left: auto;
 }
-.xl-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 9999px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-.xl-icon-btn:hover:not(:disabled) {
-  background: var(--bg-elevated);
-  color: var(--text);
-}
-.xl-icon-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
+
 .xl-menu {
   position: absolute;
   top: calc(100% + 4px);
@@ -385,52 +770,57 @@ body {
   z-index: 30;
   min-width: 148px;
   padding: 4px;
-  background: var(--panel);
-  border: 1px solid var(--border);
+  background: var(--xl-panel);
+  border: 1px solid var(--xl-border-subtle);
   border-radius: 12px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   display: flex;
   flex-direction: column;
 }
+
 .xl-menu-item {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--text);
+  color: var(--xl-text);
   font: inherit;
   font-weight: 600;
   text-align: left;
   padding: 8px 10px;
   cursor: pointer;
 }
+
 .xl-menu-item:hover {
-  background: var(--bg-elevated);
-}
-.xl-menu-item-danger {
-  color: var(--danger);
+  background: var(--xl-elevated);
 }
 
-/* 条目视图：本地列表里都有谁。 */
+.xl-menu-item-danger {
+  color: var(--xl-danger);
+}
+
 .xl-modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(0, 0, 0, 0.45);
+  background: var(--xl-mask);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
 }
+
 .xl-modal {
-  width: min(520px, 100%);
+  width: min(460px, 100%);
   max-height: min(560px, 100%);
   overflow: auto;
   overscroll-behavior: contain;
-  background: var(--panel);
-  border: 1px solid var(--border);
+  background: var(--xl-panel);
+  border: 1px solid var(--xl-border-subtle);
   border-radius: 16px;
   padding: 16px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.32);
 }
+
 .xl-modal-head {
   display: flex;
   align-items: center;
@@ -438,122 +828,342 @@ body {
   gap: 12px;
   margin-bottom: 8px;
 }
+
 .xl-modal-title {
   margin: 0;
   font-size: 16px;
   overflow-wrap: anywhere;
 }
+
+.xl-modal-body {
+  margin: 0 0 14px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--xl-text);
+  overflow-wrap: anywhere;
+}
+
+.xl-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .xl-entry-list {
   list-style: none;
   margin: 0;
   padding: 0;
 }
+
 .xl-entry-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 8px 0;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--xl-border-subtle);
 }
+
 .xl-entry-row:first-child {
   border-top: 0;
 }
+
 .xl-entry-name {
   min-width: 0;
   overflow-wrap: anywhere;
   font-weight: 600;
 }
+
 .xl-entry-name a {
   color: inherit;
   text-decoration: none;
 }
+
 .xl-entry-name a:hover {
   text-decoration: underline;
 }
 
-/* 窄屏、长文案与触屏操作共用；输入字号避免移动浏览器聚焦时自动放大。 */
-.xl-row {
+.xl-toast {
+  position: fixed;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 80;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 0;
+  gap: 10px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 14px;
+  border-radius: 9999px;
+  border: 1px solid var(--xl-border-control);
+  background: var(--xl-panel);
+  color: var(--xl-text);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.24);
+  overflow-wrap: anywhere;
 }
-.xl-row-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+
+.xl-toast-info {
+  border-color: var(--xl-accent);
 }
-.xl-form-grid {
+
+.xl-toast-success {
+  border-color: var(--xl-success);
+  color: var(--xl-success);
+}
+
+.xl-toast-warn {
+  border-color: var(--xl-warning);
+  color: var(--xl-warning);
+}
+
+.xl-toast-error {
+  border-color: var(--xl-danger);
+  color: var(--xl-danger);
+}
+
+.xl-toast-dismiss {
+  width: 24px;
+  height: 24px;
+  color: currentColor;
+}
+
+/* ------------------------------ 弹窗页专有 ------------------------------ */
+
+.xl-popup-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 8px;
+  margin-top: 12px;
 }
+
+.xl-popup-actions > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.xl-popup-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  margin-top: 12px;
+  font-size: 12px;
+}
+
+.xl-popup-footer a {
+  color: var(--xl-muted);
+  text-decoration: none;
+}
+
+.xl-popup-footer a:hover {
+  text-decoration: underline;
+}
+
+/* ------------------------------ 选项卡 ------------------------------ */
+
+.xl-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--xl-border-subtle);
+  margin-bottom: 16px;
+  max-width: 100%;
+}
+
+.xl-tab {
+  flex: none;
+  min-height: 40px;
+  padding: 8px 12px;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--xl-muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.xl-tab:hover {
+  color: var(--xl-text);
+}
+
+.xl-tab[aria-selected="true"] {
+  color: var(--xl-text);
+  border-bottom-color: var(--xl-accent);
+}
+
+.xl-tab-panel {
+  min-width: 0;
+}
+
+/* ------------------------------ 首启步骤 ------------------------------ */
+
+.xl-stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+  color: var(--xl-muted);
+}
+
+.xl-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.xl-step + .xl-step::before {
+  content: "";
+  display: inline-block;
+  width: 18px;
+  height: 1px;
+  background: var(--xl-border-subtle);
+  flex: none;
+}
+
+.xl-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 9999px;
+  border: 1.5px solid var(--xl-border-control);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.xl-step-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xl-step[data-state="active"] {
+  color: var(--xl-text);
+  font-weight: 700;
+}
+
+.xl-step[data-state="active"] .xl-step-num {
+  background: var(--xl-accent);
+  border-color: var(--xl-accent);
+  color: #ffffff;
+}
+
+.xl-step[data-state="done"] .xl-step-num {
+  border-color: var(--xl-success);
+  color: var(--xl-success);
+}
+
+.xl-next-list {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.9;
+}
+
+/* ------------------------------ 焦点 / 动效 ------------------------------ */
+
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
-select:focus-visible {
-  outline: 2px solid var(--accent);
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--xl-accent);
   outline-offset: 3px;
 }
-@media (max-width: 600px) {
-  .xl-row {
-    flex-wrap: wrap;
-  }
-  .xl-row-actions {
-    max-width: 100%;
-    flex-wrap: wrap;
-  }
-  .xl-row-actions > * {
-    min-width: 0;
-    max-width: 100%;
-  }
-  .xl-form-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .xl-btn,
-  .xl-menu-item {
-    min-height: 44px;
-    white-space: normal;
-  }
-  .xl-input,
-  .xl-select,
-  .xl-textarea {
-    font-size: 16px;
-  }
-  .xl-modal-backdrop {
-    padding: 12px;
-    padding-bottom: max(12px, env(safe-area-inset-bottom));
-  }
-  .xl-entry-row {
-    flex-wrap: wrap;
-  }
-}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     transition: none !important;
-    animation: none !important;
   }
 }
 
-.xl-tabs {
-  overflow-x: auto;
-  max-width: 100%;
-  scrollbar-width: thin;
-}
-.xl-tabs > button {
-  flex: none;
-  min-height: 44px;
-}
-.xl-card {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.xl-popup-actions > button {
-  min-width: 0;
-  max-width: 100%;
+@media (max-width: 600px) {
+  .xl-page,
+  .xl-onboarding {
+    padding: 14px;
+  }
+
+  .xl-popup {
+    padding: 12px;
+  }
+
+  .xl-btn,
+  .xl-menu-item,
+  .xl-tab,
+  .xl-icon-btn {
+    min-height: 44px;
+  }
+
+  .xl-icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .xl-password-toggle {
+    width: 40px;
+    height: 40px;
+  }
+
+  .xl-btn,
+  .xl-menu-item {
+    white-space: normal;
+  }
+
+  .xl-input,
+  .xl-select,
+  .xl-textarea {
+    font-size: 16px;
+  }
+
+  .xl-row {
+    flex-wrap: wrap;
+  }
+
+  .xl-row-actions {
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+
+  .xl-row-actions > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .xl-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .xl-modal-backdrop {
+    padding: 12px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  .xl-entry-row {
+    flex-wrap: wrap;
+  }
+
+  .xl-actions-row > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .xl-modal-actions > * {
+    flex: 1 1 auto;
+  }
 }
