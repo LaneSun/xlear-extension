@@ -8,7 +8,7 @@ import { defineContentScript } from "wxt/utils/define-content-script";
 import { browser } from "wxt/browser";
 import type { ListSummary } from "../contract/types.ts";
 import type {
-  ConfigResponse,
+  ContentBootstrapResponse,
   ListsResponse,
   LocalListRow,
   MatchResponse,
@@ -73,12 +73,14 @@ export default defineContentScript({
     };
     const refreshConfig = async () => {
       const revision = ++configRevision;
-      const { config } = await sendMessage<ConfigResponse>({ type: "getConfig" });
+      const response = await sendMessage<ContentBootstrapResponse>({
+        type: "contentBootstrap",
+      });
       if (revision !== configRevision) return;
-      applyLocale(config.locale);
-      enabled = config.enabled;
-      subscribedIds = config.subscriptions;
-      localCache = config.localLists.map((list) => ({ ...list, entries: 0 }));
+      applyLocale(response.locale);
+      enabled = response.enabled;
+      subscribedIds = response.subscriptions;
+      localCache = response.local;
       if (!enabled) closeDialog();
     };
     const initialConfig = refreshConfig().catch(() => {});
@@ -127,7 +129,7 @@ export default defineContentScript({
       submit: async (target, listIds, tweet) => {
         try {
           const response = await sendMessage<SubmitResponse>({
-            type: "submitReport",
+            type: "submitBlock",
             userId: target.userId,
             screenName: target.screenName,
             tweetId: tweet.id,
@@ -163,10 +165,8 @@ export default defineContentScript({
           });
         }
       },
-      // 本地覆盖：让这次提交立刻对你生效（平台不会马上更新列表）。
-      addOverlay: async (userId, screenName, listIds) => {
-        await sendMessage({ type: "addOverlay", userId, screenName, listIds });
-      },
+      // submitBlock 已原子写入本地列表条目与待复核覆盖，这里不再单独发送覆盖消息。
+      addOverlay: async () => {},
       notify: (_userId, message) => showNotice(message),
     });
 

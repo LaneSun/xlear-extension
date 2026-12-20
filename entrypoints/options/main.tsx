@@ -9,15 +9,15 @@ import type {
   DiagnoseCheck,
   DiagnoseResponse,
   ListsResponse,
-  OverlayListResponse,
+  LocalEntriesListResponse,
+  PendingOverridesListResponse,
   StatusResponse,
   SyncNowResponse,
   WebdavResultResponse,
 } from "../../src/core/messaging.ts";
 import { sendMessage } from "../../src/core/messaging.ts";
 import type { ExtensionConfig, LocaleSetting } from "../../src/core/settings.ts";
-import type { AllowRecord, OverlayRecord } from "../../src/core/storage.ts";
-import { overlayEvidence } from "../../src/core/overlay.ts";
+import type { AllowRecord, PendingOverrideRecord } from "../../src/core/storage.ts";
 import {
   CloudUpload,
   Eraser,
@@ -67,7 +67,7 @@ interface Loaded {
   lists: ListSummary[];
   local: LocalListRow[];
   status: StatusResponse;
-  overlay: OverlayRecord[];
+  pending: PendingOverrideRecord[];
   allowed: AllowRecord[];
 }
 
@@ -95,11 +95,12 @@ function Options() {
    * 2. 再取列表元数据 —— 默认吃后台的 30 分钟缓存，**不联网**；只有用户显式同步才强制拉取。
    */
   async function load(): Promise<void> {
-    const [config, status, overlay, allowed] = await Promise.all([
+    const [config, status, pending, allowed, localEntries] = await Promise.all([
       sendMessage<ConfigResponse>({ type: "getConfig" }),
       sendMessage<StatusResponse>({ type: "status" }),
-      sendMessage<OverlayListResponse>({ type: "overlayList" }),
+      sendMessage<PendingOverridesListResponse>({ type: "pendingOverridesList" }),
       sendMessage<AllowListResponse>({ type: "allowList" }),
+      sendMessage<LocalEntriesListResponse>({ type: "localEntriesList" }),
     ]);
     applyLocale(config.config.locale);
     applyDocumentLocale("options.title");
@@ -109,10 +110,10 @@ function Options() {
       lists: previous?.lists ?? [],
       local: config.config.localLists.map((list) => ({
         ...list,
-        entries: overlay.overlay.filter((record) => record.lists.includes(list.id)).length,
+        entries: localEntries.entries.filter((entry) => entry.listId === list.id).length,
       })),
       status,
-      overlay: overlay.overlay,
+      pending: pending.pending,
       allowed: allowed.allowed,
     }));
 
@@ -156,7 +157,7 @@ function Options() {
     );
   }
 
-  const { config, lists, status, overlay, allowed } = data;
+  const { config, lists, status, pending, allowed } = data;
   const subscribed = new Set(config.subscriptions);
   // 本地条目数由后台的 local 返回；服务器目录里没有本地列表。
   const localRows = data.local;
@@ -389,22 +390,20 @@ function Options() {
             })}
           onSync={() => void handleSyncNow()}
           entries={{
-            // 条目视图读的是本地覆盖：同一个账号可能同时在几个列表里，这里只取该列表命中的那些。
+            // 本地列表的条目来自 local_list_entries，按列表分别取。
             load: async (listId) => {
-              const response = await sendMessage<OverlayListResponse>({
-                type: "overlayList",
+              const response = await sendMessage<LocalEntriesListResponse>({
+                type: "localEntriesList",
+                listId,
               });
-              return response.overlay
-                .filter((record) => record.lists.includes(listId))
-                .map((record) => ({
-                  userId: record.userId,
-                  screenName: record.screenName,
-                  tweetUrl: overlayEvidence(record, listId)?.tweetUrl,
-                }));
+              return response.entries.map((entry) => ({
+                userId: entry.userId,
+                screenName: entry.screenName,
+                tweetUrl: entry.evidence?.tweetUrl,
+              }));
             },
-            // 只摘掉这个列表：同一条覆盖记录里的其他列表不受影响。
             remove: async (listId, userId) => {
-              await sendMessage({ type: "dropOverlay", userId, listId });
+              await sendMessage({ type: "removeLocalEntry", listId, userId });
               // 行上的"条目数"来自页面数据，移除之后要一起刷新。
               await load();
             },
@@ -419,11 +418,11 @@ function Options() {
             subtitle={t("options.overlay.note")}
             icon={Inbox}
           >
-            {overlay.length === 0
+            {pending.length === 0
               ? <p class="xl-muted">{t("options.overlay.empty")}</p>
-              : overlay.map((record) => (
+              : pending.map((record) => (
                 <AccountRow
-                  key={record.userId}
+                  key={`${record.listId}:${record.userId}`}
                   screenName={record.screenName}
                   userId={record.userId}
                   button={t("options.overlay.remove")}
@@ -431,8 +430,9 @@ function Options() {
                   onAction={() =>
                     void run(async () => {
                       await sendMessage({
-                        type: "dropOverlay",
+                        type: "dropPendingOverride",
                         userId: record.userId,
+                        listId: record.listId,
                       });
                     })}
                 />

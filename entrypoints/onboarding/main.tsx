@@ -6,11 +6,10 @@ import type { ListSummary } from "../../contract/types.ts";
 import type {
   ConfigResponse,
   ListsResponse,
-  OverlayListResponse,
+  LocalEntriesListResponse,
   SyncNowResponse,
 } from "../../src/core/messaging.ts";
 import { sendMessage } from "../../src/core/messaging.ts";
-import { overlayEvidence } from "../../src/core/overlay.ts";
 import { hasRequiredOrigins, requestRequiredOrigins } from "../../src/core/permissions.ts";
 import { ListChecks, Server, ShieldCheck } from "lucide-preact";
 import { applyDocumentLocale, applyLocale, t } from "../../src/i18n.ts";
@@ -212,19 +211,18 @@ function Onboarding() {
             }}
             entries={{
               load: async (listId) => {
-                const response = await sendMessage<OverlayListResponse>({
-                  type: "overlayList",
+                const response = await sendMessage<LocalEntriesListResponse>({
+                  type: "localEntriesList",
+                  listId,
                 });
-                return response.overlay
-                  .filter((record) => record.lists.includes(listId))
-                  .map((record) => ({
-                    userId: record.userId,
-                    screenName: record.screenName,
-                    tweetUrl: overlayEvidence(record, listId)?.tweetUrl,
-                  }));
+                return response.entries.map((entry) => ({
+                  userId: entry.userId,
+                  screenName: entry.screenName,
+                  tweetUrl: entry.evidence?.tweetUrl,
+                }));
               },
               remove: async (listId, userId) => {
-                await sendMessage({ type: "dropOverlay", userId, listId });
+                await sendMessage({ type: "removeLocalEntry", listId, userId });
                 // 行上的"条目数"来自页面数据，移除之后要一起刷新。
                 await refreshLists();
               },

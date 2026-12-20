@@ -136,7 +136,9 @@ function Popup() {
           <strong>{status.entries.toLocaleString()}</strong>
         </Row>
         <Row label={t("ext.overlay")} icon={Inbox}>
-          <strong>{status.overlay.toLocaleString()}</strong>
+          <strong>
+            {(status.pendingOverrides + status.localEntries).toLocaleString()}
+          </strong>
         </Row>
         <Row icon={EyeOff} label={t("ext.hiddenToday")}>
           <strong>

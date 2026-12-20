@@ -189,6 +189,24 @@ export const EXT_DICT: Dict = {
     "先に X のページを開いて再読み込みしてください",
     "Сначала откройте и обновите страницу X",
   ],
+  "ext.diagnostics.permissions": [
+    "Host permissions",
+    "站点访问权限",
+    "サイトアクセス権限",
+    "Разрешения сайтов",
+  ],
+  "ext.diagnostics.permissionsMissing": [
+    "Missing host permissions for X or Xlear server",
+    "缺少 X 或 Xlear 服务端的访问权限",
+    "X または Xlear サーバーの権限がありません",
+    "Нет разрешений для X или сервера Xlear",
+  ],
+  "ext.diagnostics.permissionsOk": [
+    "X and Xlear server granted",
+    "已授予 X 与 Xlear 服务端权限",
+    "X と Xlear サーバーの権限あり",
+    "Доступ к X и серверу Xlear выдан",
+  ],
   "ext.diagnostics.tab": [
     "Open X tab",
     "打开的 X 标签页",

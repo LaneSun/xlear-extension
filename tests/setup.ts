@@ -12,6 +12,16 @@ interface PermissionCall {
   origins: string[];
 }
 
+interface SentTabMessage {
+  tabId: number;
+  message: unknown;
+}
+
+interface AlarmCreateCall {
+  name: string;
+  info?: Record<string, unknown>;
+}
+
 function clone<T>(value: T): T {
   return structuredClone(value);
 }
@@ -20,9 +30,17 @@ const storageData = new Map<string, unknown>();
 const alarms = new Map<string, { name: string; [key: string]: unknown }>();
 const grantedOrigins = new Set<string>();
 const permissionCalls: PermissionCall[] = [];
+const sentTabMessages: SentTabMessage[] = [];
+const alarmCreateCalls: AlarmCreateCall[] = [];
 let uiLanguage = "en-US";
 let permissionResult = true;
 let permissionContainsResult = true;
+let mockRuntimeBase = "chrome-extension://test-ext-id/";
+let mockTabs: unknown[] = [];
+let tabMessageHandler: (
+  tabId: number,
+  message: unknown,
+) => unknown | Promise<unknown> = () => undefined;
 
 const storageLocal = {
   get: (async (keys?: string | string[] | Record<string, unknown> | null) => {
@@ -87,6 +105,10 @@ export const browser = {
   alarms: {
     async create(name: string, info?: { [key: string]: unknown }): Promise<void> {
       alarms.set(name, { name, ...(info ?? {}) });
+      alarmCreateCalls.push({
+        name,
+        ...(info === undefined ? {} : { info: clone(info) }),
+      });
     },
     async get(name: string) {
       return alarms.get(name);
@@ -97,16 +119,21 @@ export const browser = {
     onAlarm: { addListener: (_listener: unknown) => {} },
   },
   runtime: {
+    id: "test-ext-id",
+    getURL(path = ""): string {
+      return `${mockRuntimeBase}${String(path).replace(/^\/+/, "")}`;
+    },
     onMessage: { addListener: (_listener: unknown) => {} },
     onInstalled: { addListener: (_listener: unknown) => {} },
     onStartup: { addListener: (_listener: unknown) => {} },
   },
   tabs: {
     async query(): Promise<unknown[]> {
-      return [];
+      return mockTabs.map((tab) => clone(tab));
     },
-    async sendMessage(): Promise<undefined> {
-      return undefined;
+    async sendMessage(tabId: number, message: unknown): Promise<unknown> {
+      sentTabMessages.push({ tabId, message: clone(message) });
+      return await tabMessageHandler(tabId, message);
     },
     async create(): Promise<unknown> {
       return {};
@@ -119,9 +146,14 @@ export function resetBrowserMock(): void {
   alarms.clear();
   grantedOrigins.clear();
   permissionCalls.length = 0;
+  sentTabMessages.length = 0;
+  alarmCreateCalls.length = 0;
   uiLanguage = "en-US";
   permissionResult = true;
   permissionContainsResult = true;
+  mockRuntimeBase = "chrome-extension://test-ext-id/";
+  mockTabs = [];
+  tabMessageHandler = () => undefined;
 }
 
 export function setMockUiLanguage(language: string): void {
@@ -157,4 +189,29 @@ export function grantOrigins(origins: readonly string[]): void {
 
 export function getGrantedOrigins(): string[] {
   return [...grantedOrigins];
+}
+
+export function setMockRuntimeBase(base: string): void {
+  mockRuntimeBase = base.endsWith("/") ? base : `${base}/`;
+}
+
+export function setMockTabs(tabs: readonly unknown[]): void {
+  mockTabs = tabs.map((tab) => clone(tab));
+}
+
+export function setMockTabMessageHandler(
+  fn: (tabId: number, message: unknown) => unknown | Promise<unknown>,
+): void {
+  tabMessageHandler = fn;
+}
+
+export function getSentTabMessages(): SentTabMessage[] {
+  return sentTabMessages.map((entry) => ({
+    tabId: entry.tabId,
+    message: clone(entry.message),
+  }));
+}
+
+export function getAlarmCreateCalls(): AlarmCreateCall[] {
+  return alarmCreateCalls.map((call) => clone(call));
 }
