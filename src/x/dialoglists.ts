@@ -13,6 +13,7 @@ export interface DialogList {
   id: string;
   name: string;
   reason: string;
+  isLocal?: boolean;
 }
 
 export function dialogLists(input: {
@@ -24,14 +25,20 @@ export function dialogLists(input: {
   subscribed: readonly string[];
 }): DialogList[] {
   const subscribed = new Set(input.subscribed);
-  const pick = ({ id, name, reason }: DialogList): DialogList => ({
+  const pick = (
+    { id, name, reason }: DialogList,
+    isLocal: boolean,
+  ): DialogList => ({
     id,
     name,
     reason,
+    isLocal,
   });
   return [
     // 本地列表排在前面：它们是用户自己写的那几条，顺序也与设置页一致。
-    ...input.local.filter((list) => list.enabled).map(pick),
-    ...input.server.filter((list) => subscribed.has(list.id)).map(pick),
+    ...input.local.filter((list) => list.enabled).map((list) => pick(list, true)),
+    ...input.server.filter((list) => subscribed.has(list.id)).map((list) =>
+      pick(list, false)
+    ),
   ];
 }

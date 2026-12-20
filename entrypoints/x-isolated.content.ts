@@ -9,9 +9,12 @@ import { browser } from "wxt/browser";
 import type { ListSummary } from "../contract/types.ts";
 import type {
   ContentBootstrapResponse,
+  ExtensionMessage,
   ListsResponse,
   LocalListRow,
+  MatchByScreenNamesResponse,
   MatchResponse,
+  MessageResponse,
   ReasonHistoryResponse,
   SubmitResponse,
 } from "../src/core/messaging.ts";
@@ -22,7 +25,8 @@ import { type DialogList, dialogLists } from "../src/x/dialoglists.ts";
 import { installFilter } from "../src/x/filter.ts";
 import { showNotice } from "../src/x/notice.ts";
 import { closeDialog } from "../src/x/dialog.ts";
-import { ATTR, SEL, X_MATCHES } from "../src/x/selectors.ts";
+import { unsuppressAllPortals } from "../src/x/executor.ts";
+import { X_MATCHES } from "../src/x/selectors.ts";
 
 export default defineContentScript({
   matches: X_MATCHES,
@@ -32,8 +36,20 @@ export default defineContentScript({
     let localCache: LocalListRow[] = [];
     let subscribedIds: string[] = [];
     let enabled = false;
+    let onlineSubmission = true;
     let listsRevision = 0;
     let configRevision = 0;
+    let catalogSignature = "";
+
+    const isContextValid = () => Boolean(browser.runtime?.id);
+    const send = <T extends MessageResponse>(
+      message: ExtensionMessage,
+    ): Promise<T> => {
+      if (!isContextValid()) {
+        return Promise.reject(new Error("Extension context invalidated"));
+      }
+      return sendMessage<T>(message);
+    };
 
     const listNames = () =>
       new Map(
@@ -55,41 +71,13 @@ export default defineContentScript({
         })
         : [];
 
-    const refreshLists = async () => {
-      const revision = ++listsRevision;
-      try {
-        await refreshConfig();
-        const response = await sendMessage<ListsResponse>({ type: "lists" });
-        if (revision !== listsRevision) return;
-        // 先确定语言和名单名称，再允许首批卡片渲染，避免混用语言或显示列表 ID。
-        applyLocale(response.locale);
-        listsCache = response.lists;
-        localCache = response.local ?? [];
-        subscribedIds = response.subscriptions;
-        enabled = response.enabled;
-      } catch {
-        // 后台尚未就绪时会失败，稍后重试即可。
-      }
-    };
-    const refreshConfig = async () => {
-      const revision = ++configRevision;
-      const response = await sendMessage<ContentBootstrapResponse>({
-        type: "contentBootstrap",
-      });
-      if (revision !== configRevision) return;
-      applyLocale(response.locale);
-      enabled = response.enabled;
-      subscribedIds = response.subscriptions;
-      localCache = response.local;
-      if (!enabled) closeDialog();
-    };
-    const initialConfig = refreshConfig().catch(() => {});
-    const initialLists = refreshLists();
+    let initialConfig: Promise<unknown> = Promise.resolve();
 
     const filter = installFilter({
+      enabled: () => enabled,
       match: async (userIds) => {
         await initialConfig;
-        const response = await sendMessage<MatchResponse>({
+        const response = await send<MatchResponse>({
           type: "match",
           userIds,
         });
@@ -97,13 +85,28 @@ export default defineContentScript({
           response.matches.map((item) => [item.userId, { lists: item.lists }]),
         );
       },
+      matchByScreenNames: async (handles) => {
+        await initialConfig;
+        const response = await send<MatchByScreenNamesResponse>({
+          type: "matchByScreenNames",
+          handles,
+        });
+        return new Map(
+          response.matches.map((item) =>
+            item.userId !== undefined
+              ? [item.handle, { lists: item.lists, userId: item.userId }]
+              : [item.handle, { lists: item.lists }]
+          ),
+        );
+      },
       allow: async (userId, screenName) => {
-        await sendMessage({ type: "allow", userId, screenName });
+        await send<{ ok: boolean }>({ type: "allow", userId, screenName });
       },
       countHidden: (userIds) => {
-        void sendMessage({ type: "countHidden", userIds: [...userIds] }).catch(
-          () => {},
-        );
+        void send<{ ok: boolean }>({
+          type: "countHidden",
+          userIds: [...userIds],
+        }).catch(() => {});
       },
       listName: (listId) => listNames().get(listId) ?? listId,
       blockOnX: (article) => startBlockOnX(article),
@@ -120,15 +123,16 @@ export default defineContentScript({
       }),
     });
 
-    const stopInterceptor = installBlockMenuInterceptor({
+    const interceptor = installBlockMenuInterceptor({
       enabled: () => enabled,
+      onlineSubmission: () => onlineSubmission,
       lists: () => availableLists(),
       history: async () =>
-        (await sendMessage<ReasonHistoryResponse>({ type: "reasonHistory" }))
+        (await send<ReasonHistoryResponse>({ type: "reasonHistory" }))
           .history,
       submit: async (target, listIds, tweet) => {
         try {
-          const response = await sendMessage<SubmitResponse>({
+          const response = await send<SubmitResponse>({
             type: "submitBlock",
             userId: target.userId,
             screenName: target.screenName,
@@ -145,7 +149,9 @@ export default defineContentScript({
           }
           // 本地保存和平台回执分别展示；混合选择时不能让本地成功盖过在线失败。
           if (!response.submitted) {
-            if (response.localCount < listIds.length) messages.push(t("dialog.submitDisabled"));
+            if (response.pendingCount > 0) {
+              messages.push(t("dialog.submitDisabled"));
+            }
             return messages.join(" ") || null;
           }
           const accepted = response.results.filter((item) => item.status === "accepted").length;
@@ -165,16 +171,66 @@ export default defineContentScript({
           });
         }
       },
-      // submitBlock 已原子写入本地列表条目与待复核覆盖，这里不再单独发送覆盖消息。
-      addOverlay: async () => {},
       notify: (_userId, message) => showNotice(message),
     });
 
-    void initialLists.then(() => filter.refresh());
-    const listTimer = setInterval(
-      () => void refreshLists().then(() => filter.refresh()),
-      5 * 60_000,
-    );
+    const refreshConfig = async () => {
+      const revision = ++configRevision;
+      const response = await send<ContentBootstrapResponse>({
+        type: "contentBootstrap",
+      });
+      if (revision !== configRevision) return;
+      applyLocale(response.locale);
+      enabled = response.enabled;
+      onlineSubmission = response.onlineSubmission;
+      subscribedIds = response.subscriptions;
+      localCache = response.local;
+      filter.setEnabled(enabled);
+      if (!enabled) closeDialog();
+    };
+
+    const refreshLists = async (): Promise<boolean> => {
+      const revision = ++listsRevision;
+      const previousSignature = catalogSignature;
+      try {
+        await refreshConfig();
+        const response = await send<ListsResponse>({ type: "lists" });
+        if (revision !== listsRevision) return false;
+        // 先确定语言和名单名称，再允许首批卡片渲染，避免混用语言或显示列表 ID。
+        applyLocale(response.locale);
+        listsCache = response.lists;
+        localCache = response.local ?? [];
+        subscribedIds = response.subscriptions;
+        onlineSubmission = response.onlineSubmission;
+        enabled = response.enabled;
+        filter.setEnabled(enabled);
+        if (!enabled) closeDialog();
+        const signature = JSON.stringify([
+          enabled,
+          response.resolvedLocale,
+          subscribedIds,
+          localCache.map((l) => [l.id, l.name, l.enabled]),
+          listsCache.map((l) => [l.id, l.name]),
+        ]);
+        catalogSignature = signature;
+        return previousSignature !== signature;
+      } catch {
+        // 后台尚未就绪时会失败，稍后重试即可。
+        return false;
+      }
+    };
+
+    initialConfig = refreshConfig().catch(() => undefined);
+    const initialLists = refreshLists();
+    void initialLists.then((changed) => {
+      if (changed) filter.refresh();
+    }).catch(() => {});
+    const listTimer = setInterval(() => {
+      if (!enabled || document.hidden) return;
+      void refreshLists().then((changed) => {
+        if (changed) filter.refresh();
+      }).catch(() => {});
+    }, 15 * 60_000);
 
     const onMessage: Parameters<
       typeof browser.runtime.onMessage.addListener
@@ -183,12 +239,14 @@ export default defineContentScript({
       _sender,
       sendResponse,
     ) => {
-      const type = (message as { type?: string } | null)?.type;
+      const data = message as { type?: string; clear?: boolean } | null;
+      const type = data?.type;
       // 后台在订阅、语言、本地覆盖或同步结果变化时都会发这一条，统一重算即可。
       if (type === "refresh") {
-        // 总开关和本地名单先立即更新，在线目录失败或超时不阻塞过滤状态。
-        void refreshConfig().then(() => filter.refresh()).catch(() => {});
-        void refreshLists().then(() => filter.refresh()).catch(() => {});
+        const clear = Boolean(data?.clear);
+        void refreshLists().then(() => filter.refresh({ clear })).catch(() =>
+          filter.refresh({ clear })
+        );
         return undefined;
       }
       if (type === "xlearDiagnose") {
@@ -200,48 +258,88 @@ export default defineContentScript({
     browser.runtime.onMessage.addListener(onMessage);
     ctx.onInvalidated(() => {
       closeDialog();
+      unsuppressAllPortals();
+      window.dispatchEvent(new Event("xlear:scanner:destroy"));
       clearInterval(listTimer);
       filter.destroy();
-      stopInterceptor();
+      interceptor.destroy();
       browser.runtime.onMessage.removeListener(onMessage);
     });
 
+    function formatStrategies(strategies: Record<string, number>): string {
+      const entries = Object.entries(strategies);
+      if (entries.length === 0) return t("diag.probeNone");
+      return entries.map(([name, count]) => `${name}:${count}`).join(", ");
+    }
+
     /**
-     * 选择器自检：X 改版后第一时间能在选项页看到哪一项失效了。
-     * 只在打开的 X 页面里跑，因此结果反映的是真实渲染状态。
+     * 运行时诊断：四语言文案只来自 `diag.*` 字典键，汇报真实过滤与拦截状态。
      */
     function runDiagnostics() {
-      const has = (selector: string) => document.querySelector(selector) !== null;
-      const tweetCount = document.querySelectorAll(SEL.tweet).length;
-      const checked = document.querySelectorAll(`${SEL.tweet}[${ATTR.checked}]`).length;
-      const matchedCount = filter.matched().size;
+      const stats = filter.telemetry();
+      const flow = interceptor.telemetry();
+      const percent = (part: number, total: number) =>
+        total > 0 ? Math.round((part / total) * 100) : 0;
       return {
         url: location.href,
         checks: [
           {
-            name: "帖子容器 article / tweet",
-            ok: tweetCount > 0,
-            detail: `找到 ${tweetCount} 条`,
+            name: t("diag.posts"),
+            ok: stats.totalPosts > 0,
+            detail: stats.totalPosts > 0
+              ? t("diag.postsDetail", { count: stats.totalPosts })
+              : t("diag.extractionNone"),
           },
           {
-            name: "扫描器标记",
-            ok: checked > 0,
-            detail: `${checked} 条已分类`,
+            name: t("diag.extraction"),
+            ok: stats.totalPosts === 0
+              ? true
+              : (stats.userIdCount + stats.fallbackCount) > 0,
+            detail: stats.totalPosts === 0
+              ? t("diag.extractionNone")
+              : t("diag.extractionDetail", {
+                userPct: percent(stats.userIdCount, stats.totalPosts),
+                userOk: stats.userIdCount,
+                total: stats.totalPosts,
+                tweetPct: percent(stats.tweetIdCount, stats.totalPosts),
+                fallback: stats.fallbackCount,
+                strategies: formatStrategies(stats.strategies),
+              }),
           },
           {
-            name: "更多菜单按钮 caret",
-            ok: has(SEL.caret),
-            detail: "进入任意帖子页或时间线可见",
+            name: t("diag.antiFlash"),
+            ok: stats.antiFlash !== "tripped",
+            detail: stats.antiFlash === "paused"
+              ? t("diag.antiFlashPaused")
+              : stats.antiFlash === "tripped"
+              ? t("diag.antiFlashTripped")
+              : t("diag.antiFlashOk", { releases: stats.watchdogReleases }),
           },
-          { name: "弹层容器 #layers", ok: has(SEL.layers) },
           {
-            name: "已知过滤命中",
+            name: t("diag.caret"),
+            ok: stats.totalPosts === 0 ? true : stats.caretsFound > 0,
+            detail: stats.totalPosts === 0
+              ? t("diag.extractionNone")
+              : t("diag.caretDetail", {
+                found: stats.caretsFound,
+                total: stats.totalPosts,
+              }),
+          },
+          {
+            name: t("diag.matched"),
             ok: true,
-            detail: `本页 ${matchedCount} 个账号命中本地过滤库`,
+            detail: t("diag.matchedDetail", {
+              accounts: stats.matchedAccounts,
+              hidden: stats.hiddenPosts,
+            }),
           },
           {
-            name: "扩展已注入隐藏规则",
-            ok: document.getElementById("xlear-style") !== null,
+            name: t("diag.blockFlow"),
+            ok: true,
+            detail: t("diag.blockFlowDetail", {
+              state: flow.state,
+              last: flow.lastProbe || t("diag.probeNone"),
+            }),
           },
         ],
       };

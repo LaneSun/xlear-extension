@@ -3,34 +3,65 @@
  *
  * 流程（不阻止 X 的行为，只把它藏起来再复用）：
  * 1. 捕获阶段记录用户点的是哪个帖子的更多菜单；
- * 2. 用户点「屏蔽」后 X 自己会打开确认弹窗，我们立刻把它隐藏；
+ * 2. 用户点「屏蔽」后 X 自己会打开确认弹窗，我们只抑制这个确认弹窗的 portal；
  * 3. 显示自己的理由选择弹窗；
- * 4. 用户确认 → 取消隐藏 → 点 X 的确认按钮（X 发出真正的屏蔽请求）
- *    → 同时把这次动作提交到平台，并写入本地覆盖让效果立刻生效。
+ * 4. 用户确认 → 恢复并点 X 的确认按钮（X 发出真正的屏蔽请求）
+ *    → 立刻释放状态机，再异步提交到平台，连续屏蔽不会互相阻塞。
  */
 import { t } from "../i18n.content.ts";
 import type { ReasonHistory } from "../core/reason-history.ts";
 import { isReasonDialogOpen, showReasonDialog } from "./dialog.ts";
 import {
   dismissMenu,
+  dismissNativeDialog,
   simulateClick,
-  suppressLayers,
-  unsuppressLayers,
+  suppressPortal,
+  unsuppressAllPortals,
   waitFor,
 } from "./executor.ts";
-import { ATTR, postLink, SEL } from "./selectors.ts";
-import { watchPageContext } from "./page-context.ts";
+import {
+  ATTR,
+  extractDomPostMeta,
+  findBlockMenuItem,
+  findNativeConfirmButton,
+  findNativeConfirmDialog,
+  findPortalSuppressionTarget,
+  findPostCaret,
+  isPostContainer,
+  postLink,
+} from "./selectors.ts";
+import type { DialogList } from "./dialoglists.ts";
+import { isElementAlive, watchPageContext } from "./page-context.ts";
 
 /** 等 X 的更多菜单出现的时间；超过就认为这条走不通。 */
 const BLOCK_MENU_TIMEOUT_MS = 2_500;
+const CONFIRM_DIALOG_TIMEOUT_MS = 2_500;
+
+export type BlockFlowState =
+  | "Idle"
+  | "MenuArmed"
+  | "DelegatingCardClick"
+  | "AwaitingNativeConfirm"
+  | "ReasonDialogOpen"
+  | "CommittingNativeConfirm";
+
+export interface BlockFlowTelemetry {
+  state: BlockFlowState;
+  lastProbe: string;
+}
+
+export interface BlockInterceptorHandle {
+  destroy: () => void;
+  telemetry: () => BlockFlowTelemetry;
+}
 
 export interface BlockMenuDeps {
   enabled?: () => boolean;
+  onlineSubmission?: () => boolean;
   /**
    * 可以拿来当举报理由的名单：后台下发的已订阅服务器列表，加上已启用的本地列表。
-   * 这里只要弹窗真正用到的三个字段，不必是完整的目录条目。
    */
-  lists: () => { id: string; name: string; reason: string }[];
+  lists: () => DialogList[];
   /** 每次打开时读取本机记录，让多个标签页共用最近选择。 */
   history?: () => Promise<ReasonHistory>;
   /** 提交举报；返回给用户看的提示文案。 */
@@ -39,12 +70,6 @@ export interface BlockMenuDeps {
     listIds: string[],
     tweet: { id: string; url?: string },
   ) => Promise<string | null>;
-  /** 本地覆盖：让这次提交立刻生效。 */
-  addOverlay: (
-    userId: string,
-    screenName: string | undefined,
-    listIds: string[],
-  ) => Promise<void>;
   /** 把提交结果告知用户（失败时必须让用户看见，不能只进 console）。 */
   notify?: (userId: string, message: string) => void;
 }
@@ -56,6 +81,11 @@ interface PendingTarget {
   tweetUrl?: string;
 }
 
+interface FlowControl {
+  setState: (next: BlockFlowState) => void;
+  setProbe: (probe: string) => void;
+}
+
 /**
  * 卡片上的「在 X 上屏蔽」发起时置位：这一次的菜单点击直通 X。
  *
@@ -65,60 +95,141 @@ interface PendingTarget {
  */
 let passThroughToX = false;
 
-export function installBlockMenuInterceptor(deps: BlockMenuDeps): () => void {
+function closestPostContainer(node: Element): Element | null {
+  for (let current: Element | null = node; current; current = current.parentElement) {
+    if (isPostContainer(current)) return current;
+  }
+  return null;
+}
+
+function textMismatchesHandle(text: string, expected?: string): boolean {
+  if (!expected) return false;
+  const wanted = expected.replace(/^@/, "").toLowerCase();
+  const handles = [...text.matchAll(/@([A-Za-z0-9_]+)/g)].map((match) =>
+    match[1]!.toLowerCase()
+  );
+  return handles.length > 0 && !handles.includes(wanted);
+}
+
+export function installBlockMenuInterceptor(
+  deps: BlockMenuDeps,
+): BlockInterceptorHandle {
+  let state: BlockFlowState = "Idle";
+  let lastProbe = "";
   let pending: PendingTarget | null = null;
   let openedAt = 0;
-  let intercepting = false;
   let active: AbortController | undefined;
+  let activeFlow = 0;
+  let flowSequence = 0;
+
   const onClick = (event: MouseEvent) => {
     if (deps.enabled?.() === false) {
       pending = null;
+      if (state === "MenuArmed") state = "Idle";
       return;
     }
     const target = event.target;
     if (!(target instanceof Element)) return;
-    const caret = target.closest(SEL.caret);
-    if (caret) {
-      const article = caret.closest(SEL.tweet);
-      pending = article ? readPendingTarget(article) : null;
-      openedAt = Date.now();
-      return;
+
+    // 第一步：只认当前帖子容器内的更多菜单按钮（不看侧栏趋势或引用卡片里的 caret）。
+    const article = closestPostContainer(target);
+    if (article) {
+      const caret = findPostCaret(article);
+      if (caret && (caret === target || caret.contains(target))) {
+        pending = readPendingTarget(article);
+        openedAt = Date.now();
+        state = pending ? "MenuArmed" : "Idle";
+        lastProbe = pending ? "caret:ok" : "caret:no-identity";
+        return;
+      }
     }
-    // 移动端底部菜单可能只有 role=button；屏蔽的 testid 跨布局稳定。
-    const item = target.closest(SEL.blockItem) ?? target.closest(SEL.menuItem);
+
+    // 只有在刚刚点开帖子更多菜单后才探测屏蔽菜单项，避免页面上每次普通点击都遍历 DOM。
+    if (state !== "MenuArmed") return;
+
+    // 第二步：识别屏蔽菜单项；新版菜单项不一定带 data-testid，需要语义匹配并按 @handle 校验。
+    const direct = target.closest<HTMLElement>('[data-testid="block"]');
+    const semantic = target.closest<HTMLElement>('[role="menuitem"], button');
+    const found = findBlockMenuItem(pending?.screenName);
+    let clickedBlock: HTMLElement | null = null;
     if (
-      !item ||
-      !(item.matches(SEL.blockItem) || item.querySelector(SEL.blockItem))
+      direct &&
+      !textMismatchesHandle(direct.textContent ?? "", pending?.screenName)
     ) {
-      // 离开当前菜单后不再沿用旧目标，避免随后在别处屏蔽时误报上一条帖子。
+      clickedBlock = direct;
+    } else if (
+      semantic && found &&
+      (semantic === found || found.contains(semantic) || semantic.contains(found))
+    ) {
+      clickedBlock = semantic;
+    }
+    if (!clickedBlock) {
       pending = null;
+      state = "Idle";
       return;
     }
-    if (passThroughToX || intercepting || isReasonDialogOpen()) return;
+    if (passThroughToX || isReasonDialogOpen()) return;
+
     const selected = Date.now() - openedAt < 30_000 ? pending : null;
     pending = null;
-    if (!selected) return;
-    intercepting = true;
+    if (!selected) {
+      state = "Idle";
+      return;
+    }
+    const available = deps.lists().filter((list) => list.id.length > 0);
+    if (available.length === 0) {
+      state = "Idle";
+      lastProbe = "passthrough:no-lists";
+      return;
+    }
+
+    state = "AwaitingNativeConfirm";
+    lastProbe = "awaiting-confirm";
+    const id = ++flowSequence;
+    activeFlow = id;
     const controller = new AbortController();
     active = controller;
-    void handleInterceptedBlock(selected, deps, controller).catch((error: unknown) => {
-      if (controller.signal.aborted) return;
-      deps.notify?.(
-        selected.userId,
-        t("dialog.submitFailed", {
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    }).finally(() => {
-      intercepting = false;
-      if (active === controller) active = undefined;
-      unsuppressLayers();
-    });
+    const flow: FlowControl = {
+      setState: (next) => {
+        if (activeFlow === id) state = next;
+      },
+      setProbe: (probe) => {
+        if (activeFlow === id) lastProbe = probe;
+      },
+    };
+    void handleInterceptedBlock(selected, available, deps, controller, flow)
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        deps.notify?.(
+          selected.userId,
+          t("dialog.submitFailed", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      })
+      .finally(() => {
+        if (active === controller) active = undefined;
+        if (activeFlow === id) {
+          state = "Idle";
+          activeFlow = 0;
+        }
+      });
   };
   document.addEventListener("click", onClick, true);
-  return () => {
+
+  const destroy = () => {
     active?.abort();
+    active = undefined;
+    activeFlow = 0;
+    unsuppressAllPortals();
     document.removeEventListener("click", onClick, true);
+    state = "Idle";
+    pending = null;
+  };
+
+  return {
+    destroy,
+    telemetry: () => ({ state, lastProbe }),
   };
 }
 
@@ -126,12 +237,11 @@ export function installBlockMenuInterceptor(deps: BlockMenuDeps): () => void {
  * 替用户在 X 上屏蔽：点开这条帖子的更多菜单 → 点「屏蔽」→ 由 X 弹出它自己的确认弹窗。
  *
  * 这条路径**直通 X**（不插入理由弹窗、不提交平台举报）：按钮的语义就是"帮用户点一下 X 原本的屏蔽按钮"。
- * 想顺带提交到平台时，用户自己点 X 的「屏蔽」菜单项即可，那条路径仍会走理由弹窗。
  * 只模拟点击，写请求始终由 X 自己的前端发出；一次一条，失败就把原因交给卡片显示。
  */
 export async function startBlockOnX(article: Element): Promise<string | null> {
   if (isReasonDialogOpen()) return null;
-  const caret = article.querySelector<HTMLElement>(SEL.caret);
+  const caret = findPostCaret(article);
   if (!caret) return t("card.blockUnavailable");
   const controller = new AbortController();
   const identity = article.getAttribute(ATTR.identity);
@@ -144,7 +254,13 @@ export async function startBlockOnX(article: Element): Promise<string | null> {
     simulateClick(caret);
     // 等待期间用户转去操作别处时，不再代点随后出现的另一份菜单。
     inputEvents.forEach((name) => document.addEventListener(name, interrupt, true));
-    const item = await waitFor(findBlockMenuItem, BLOCK_MENU_TIMEOUT_MS, 100, controller.signal);
+    const name = article.getAttribute(ATTR.name) ?? undefined;
+    const item = await waitFor(
+      () => findBlockMenuItem(name),
+      BLOCK_MENU_TIMEOUT_MS,
+      100,
+      controller.signal,
+    );
     stopInputWatch();
     if (
       controller.signal.aborted || !article.isConnected ||
@@ -169,91 +285,85 @@ export async function startBlockOnX(article: Element): Promise<string | null> {
   }
 }
 
-/** 菜单里的「屏蔽」项。静音项不认——按钮的语义就是在 X 上屏蔽。 */
-function findBlockMenuItem(): HTMLElement | null {
-  // 不要求 role=menu，移动 X 使用底部操作面板。
-  return [...document.querySelectorAll<HTMLElement>(SEL.blockItem)]
-    .find((item) => item.getClientRects().length > 0) ?? null;
-}
-
-function confirmationDialog(): Element | null {
-  const button = document.querySelector(SEL.confirmButton);
-  return button?.closest(
-    `${SEL.dialog}, [role="dialog"], [role="alertdialog"]`,
-  ) ?? null;
-}
-
 function readPendingTarget(article: Element): PendingTarget | null {
   const userId = article.getAttribute(ATTR.user);
   if (!userId) return null;
-  const screenName = article.getAttribute(ATTR.name) ?? undefined;
+  const domMeta = extractDomPostMeta(article);
   const link = postLink(article);
-  const href = link?.getAttribute("href") ?? undefined;
-  const tweetId = article.getAttribute(ATTR.tweet) ??
-    href?.match(/\/status\/(\d+)/)?.[1];
+  const tweetId = article.getAttribute(ATTR.tweet) ?? domMeta.tweetId;
   if (!tweetId) return null;
-
+  const href = link?.getAttribute("href");
+  const tweetUrl = domMeta.tweetUrl ??
+    (href ? new URL(href, location.origin).toString() : undefined);
+  const screenName = article.getAttribute(ATTR.name) ?? domMeta.screenName;
   return {
     userId,
     screenName,
     tweetId,
-    tweetUrl: href ? new URL(href, location.origin).toString() : undefined,
+    tweetUrl,
   };
 }
 
 async function handleInterceptedBlock(
-  pending: PendingTarget,
+  selected: PendingTarget,
+  available: DialogList[],
   deps: BlockMenuDeps,
   controller: AbortController,
+  flow: FlowControl,
 ): Promise<void> {
-  // X 已经在打开它自己的确认弹窗，先藏起来。
-  // 一条能用的名单都没有时**不介入**：理由弹窗没有东西可选，插一脚只会挡住 X 自己的屏蔽流程。
-  // 判断放在最前面 —— 此时还没藏 X 的弹窗，直接返回等于我们不存在。
-  // 名单由调用方给定（已订阅的服务器列表 + 已启用的本地列表），这里再做一次防御性过滤。
-  const available = deps.lists().filter((list) => list.id.length > 0);
-  if (available.length === 0) return;
-
   const { signal } = controller;
-  let stopPageWatch = watchPageContext(() => controller.abort());
+  let stopPageWatch: (() => void) | undefined;
+  let unsuppress: () => void = () => {};
   try {
-    suppressLayers();
     const dialogPresent = await waitFor(
-      confirmationDialog,
-      2_000,
-      100,
+      findNativeConfirmDialog,
+      CONFIRM_DIALOG_TIMEOUT_MS,
+      25,
       signal,
     );
     if (!dialogPresent || signal.aborted || deps.enabled?.() === false) {
-      // 没等到 X 的弹窗（例如它是直接屏蔽、无确认），此时不必插入我们的流程。
-      unsuppressLayers();
+      flow.setState("Idle");
+      flow.setProbe("confirm:timeout");
       return;
     }
 
-    stopPageWatch();
+    unsuppress = suppressPortal(findPortalSuppressionTarget(dialogPresent));
+    flow.setProbe("confirm:suppressed");
     stopPageWatch = watchPageContext(() => controller.abort(), dialogPresent);
-    const history = await Promise.race([
-      deps.history?.().catch(() => undefined),
-      new Promise<undefined>((resolve) =>
-        signal.addEventListener("abort", () => resolve(undefined), { once: true })
-      ),
+    flow.setState("ReasonDialogOpen");
+
+    const history = await Promise.race<ReasonHistory | undefined>([
+      deps.history
+        ? deps.history().catch(() => undefined)
+        : Promise.resolve(undefined),
+      new Promise<undefined>((resolve) => {
+        if (signal.aborted) resolve(undefined);
+        else {
+          signal.addEventListener("abort", () => resolve(undefined), {
+            once: true,
+          });
+        }
+      }),
     ]);
-    if (signal.aborted || !dialogPresent.isConnected || deps.enabled?.() === false) {
-      unsuppressLayers();
+    if (signal.aborted || !isElementAlive(dialogPresent)) {
+      unsuppress();
+      flow.setState("Idle");
       return;
     }
+
     const result = await showReasonDialog({
       signal,
       history,
-      screenName: pending.screenName,
-      lists: available.map((list) => ({
-        id: list.id,
-        name: list.name,
-        reason: list.reason,
-      })),
+      screenName: selected.screenName,
+      onlineSubmission: deps.onlineSubmission?.(),
+      lists: available,
       strings: {
         title: t("dialog.title", { user: "{user}" }),
         ariaLabel: t("dialog.ariaLabel"),
         confirm: t("dialog.confirm"),
+        confirmReport: t("dialog.confirmReport"),
+        confirmLocal: t("dialog.confirmLocal"),
+        blockOnly: t("dialog.blockOnly"),
         processing: t("dialog.processing"),
         cancel: t("common.cancel"),
         reusePrevious: t("dialog.reusePrevious"),
@@ -261,45 +371,89 @@ async function handleInterceptedBlock(
       },
     });
 
-    if (signal.aborted || !dialogPresent.isConnected) return;
+    if (signal.aborted || !isElementAlive(dialogPresent)) {
+      unsuppress();
+      flow.setState("Idle");
+      return;
+    }
     // 从这里起是用户已完成的选择；正常关闭原生框不再被误认为页面失效。
     stopPageWatch();
+    stopPageWatch = undefined;
+
     if (result.kind === "cancel" || deps.enabled?.() === false) {
-      unsuppressLayers();
-      const cancel = dialogPresent.querySelector(SEL.cancelButton);
-      if (cancel) simulateClick(cancel);
-      else await dismissMenu();
+      unsuppress();
+      await dismissNativeDialog(dialogPresent);
+      flow.setProbe("cancelled");
+      flow.setState("Idle");
       return;
     }
 
-    // 先让 X 的弹窗恢复，再点它的确认按钮，请求由 X 发出。
-    unsuppressLayers();
-    const confirm = dialogPresent.querySelector<HTMLElement>(SEL.confirmButton);
+    if (result.kind === "blockOnly") {
+      flow.setState("CommittingNativeConfirm");
+      unsuppress();
+      const confirm = findNativeConfirmButton(dialogPresent);
+      if (
+        !isElementAlive(dialogPresent) || !confirm ||
+        confirm.matches(":disabled, [aria-disabled=true]")
+      ) {
+        deps.notify?.(selected.userId, t("card.blockUnavailable"));
+        flow.setState("Idle");
+        return;
+      }
+      simulateClick(confirm);
+      const closed = await waitFor(
+        () => (isElementAlive(dialogPresent) ? null : true),
+        5_000,
+      );
+      flow.setProbe(closed ? "blockOnly:ok" : "blockOnly:timeout");
+      flow.setState("Idle");
+      return;
+    }
+
+    flow.setState("CommittingNativeConfirm");
+    unsuppress();
+    const confirm = findNativeConfirmButton(dialogPresent);
     if (
-      !dialogPresent.isConnected || !confirm ||
+      !isElementAlive(dialogPresent) || !confirm ||
       confirm.matches(":disabled, [aria-disabled=true]")
     ) {
-      deps.notify?.(pending.userId, t("card.blockUnavailable"));
+      deps.notify?.(selected.userId, t("card.blockUnavailable"));
+      flow.setState("Idle");
       return;
     }
     simulateClick(confirm);
     const closed = await waitFor(
-      () => !dialogPresent.isConnected ? true : null,
+      () => (isElementAlive(dialogPresent) ? null : true),
       5_000,
     );
     if (!closed) {
-      deps.notify?.(pending.userId, t("card.blockUnavailable"));
+      deps.notify?.(selected.userId, t("card.blockUnavailable"));
+      flow.setProbe("confirm:close-timeout");
+      flow.setState("Idle");
       return;
     }
-    // 本地先生效，再提交平台（平台不会立刻更新列表）。
-    await deps.addOverlay(pending.userId, pending.screenName, result.listIds);
-    const notice = await deps.submit(
-      { userId: pending.userId, screenName: pending.screenName },
-      result.listIds,
-      { id: pending.tweetId, url: pending.tweetUrl },
-    );
-    if (notice) deps.notify?.(pending.userId, notice);
+    // 先释放状态机，再异步提交平台；用户紧接着屏蔽下一个账号不会被这条网络请求挡住。
+    flow.setProbe("committed");
+    flow.setState("Idle");
+    const { listIds } = result;
+    void deps.submit(
+      { userId: selected.userId, screenName: selected.screenName },
+      listIds,
+      { id: selected.tweetId, url: selected.tweetUrl },
+    ).then((notice) => {
+      if (notice) deps.notify?.(selected.userId, notice);
+    }).catch((error: unknown) => {
+      if (signal.aborted) return;
+      deps.notify?.(
+        selected.userId,
+        t("dialog.submitFailed", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    });
   } finally {
-    stopPageWatch();
+    unsuppress();
+    stopPageWatch?.();
+    flow.setState("Idle");
   }
 }

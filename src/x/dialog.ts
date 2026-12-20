@@ -15,16 +15,14 @@
 import { observeTheme, themeVariables } from "./theme.ts";
 import { lockPageScroll } from "../ui/scroll-lock.ts";
 import { watchPageContext } from "./page-context.ts";
+import type { DialogList } from "./dialoglists.ts";
 import { type ReasonHistory, recentReasonLists } from "../core/reason-history.ts";
 
-export interface DialogList {
-  id: string;
-  name: string;
-  reason: string;
-}
+export type { DialogList };
 
 export type DialogResult =
   | { kind: "confirm"; listIds: string[] }
+  | { kind: "blockOnly" }
   | { kind: "cancel" };
 
 export interface DialogOptions {
@@ -32,18 +30,28 @@ export interface DialogOptions {
   screenName?: string;
   lists: DialogList[];
   history?: ReasonHistory;
+  onlineSubmission?: boolean;
   /** 已翻译的文案（内容脚本用共享字典解析后传入）。 */
   strings: {
     /** 含 {user} 占位符。 */
     title: string;
     ariaLabel: string;
     confirm: string;
+    confirmReport?: string;
+    confirmLocal?: string;
+    blockOnly?: string;
     processing: string;
     cancel: string;
     reusePrevious: string;
     /** 含 {lists} 占位符。 */
     reusePreviousHint: string;
   };
+}
+
+interface BuiltDialog {
+  backdrop: HTMLElement;
+  focusTarget: HTMLElement | null;
+  sheet: HTMLElement;
 }
 
 const HOST_ID = "xlear-dialog-host";
@@ -190,7 +198,7 @@ function element<K extends keyof HTMLElementTagNameMap>(
 function buildSheet(
   options: DialogOptions,
   outcome: (result: DialogResult) => void,
-): { backdrop: HTMLElement; focusTarget: HTMLElement | null } {
+): BuiltDialog {
   const selected = new Set<string>();
   const { lists, previousIds } = recentReasonLists(
     options.lists,
@@ -221,10 +229,26 @@ function buildSheet(
 
   const confirmButton = element("button", {
     class: "primary",
-    text: strings.confirm,
+    text: strings.confirmReport ?? strings.confirm,
     attrs: { type: "button", disabled: "true" },
   });
+  const updatePrimaryLabel = () => {
+    const allLocal = lists.every((item) => item.isLocal === true);
+    let localOnly = allLocal || options.onlineSubmission === false;
+    if (selected.size > 0) {
+      const hasRemote = [...selected].some((id) => {
+        const item = lists.find((entry) => entry.id === id);
+        return item === undefined || item.isLocal !== true;
+      });
+      localOnly = !hasRemote || options.onlineSubmission === false;
+    }
+    confirmButton.disabled = selected.size === 0;
+    confirmButton.textContent = localOnly
+      ? (strings.confirmLocal ?? strings.confirm)
+      : (strings.confirmReport ?? strings.confirm);
+  };
   confirmButton.addEventListener("click", () => {
+    if (selected.size === 0) return;
     confirmButton.disabled = true;
     confirmButton.textContent = strings.processing;
     outcome({ kind: "confirm", listIds: [...selected] });
@@ -239,7 +263,7 @@ function buildSheet(
     checkbox.addEventListener("change", () => {
       if (checkbox.checked) selected.add(item.id);
       else selected.delete(item.id);
-      confirmButton.disabled = selected.size === 0;
+      updatePrimaryLabel();
     });
     const label = element("label", { class: "option" });
     const text = element("span");
@@ -274,7 +298,7 @@ function buildSheet(
         checkbox.checked = previousIds.includes(id);
         if (checkbox.checked) selected.add(id);
       }
-      confirmButton.disabled = selected.size === 0;
+      updatePrimaryLabel();
     });
     heading.append(reuse);
   }
@@ -286,13 +310,31 @@ function buildSheet(
     attrs: { type: "button" },
   });
   cancel.addEventListener("click", () => outcome({ kind: "cancel" }));
-  const row = element("div", { class: "row" });
-  row.append(confirmButton);
-  actions.append(row, cancel);
+  const primaryRow = element("div", { class: "row" });
+  primaryRow.append(confirmButton);
+  actions.append(primaryRow);
+  if (strings.blockOnly) {
+    const blockOnly = element("button", {
+      class: "ghost block-only",
+      text: strings.blockOnly,
+      attrs: { type: "button" },
+    });
+    blockOnly.addEventListener("click", () => outcome({ kind: "blockOnly" }));
+    const row = element("div", { class: "row" });
+    row.append(blockOnly, cancel);
+    actions.append(row);
+  } else {
+    actions.append(cancel);
+  }
   sheet.append(actions);
 
+  updatePrimaryLabel();
   backdrop.append(sheet);
-  return { backdrop, focusTarget: list.querySelector("input") ?? cancel };
+  return {
+    backdrop,
+    focusTarget: list.querySelector("input") ?? cancel,
+    sheet,
+  };
 }
 
 export interface ConfirmOptions {
@@ -310,7 +352,7 @@ export interface ConfirmOptions {
 function buildConfirmSheet(
   options: ConfirmOptions,
   settle: (confirmed: boolean) => void,
-): { backdrop: HTMLElement; focusTarget: HTMLElement | null } {
+): BuiltDialog {
   const strings = options.strings;
   const user = options.screenName ?? "?";
   const backdrop = element("div", { class: "backdrop" });
@@ -349,7 +391,7 @@ function buildConfirmSheet(
   sheet.append(actions);
 
   backdrop.append(sheet);
-  return { backdrop, focusTarget: confirm };
+  return { backdrop, focusTarget: confirm, sheet };
 }
 
 /** 打开确认弹窗，返回用户是否确认。 */
@@ -364,31 +406,39 @@ export function showConfirmDialog(options: ConfirmOptions): Promise<boolean> {
  * @param cancelValue Esc 或点遮罩时返回的值。
  */
 function openDialog<T>(
-  build: (
-    settle: (value: T) => void,
-  ) => { backdrop: HTMLElement; focusTarget: HTMLElement | null },
+  build: (settle: (value: T) => void) => BuiltDialog,
   cancelValue: T,
   signal?: AbortSignal,
 ): Promise<T> {
   if (isReasonDialogOpen() || signal?.aborted) return Promise.resolve(cancelValue);
   return new Promise<T>((resolve) => {
     const previous = document.activeElement;
-    const unlockScroll = lockPageScroll();
-    const inert = new Map<Element, boolean>();
+    let activeSheet: HTMLElement | null = null;
+    const unlockScroll = lockPageScroll({
+      allowScrollInside: (_target, path) =>
+        activeSheet !== null && path.includes(activeSheet),
+    });
     let settled = false;
+    let host: HTMLElement | null = null;
+    let shadow: ShadowRoot | null = null;
+    let stopTheme: (() => void) | undefined;
+    let stopPageWatch: (() => void) | undefined;
+    let focusTarget: HTMLElement | null = null;
+    let layout = () => {};
     const settle = (value: T, restorePosition = true) => {
       if (settled) return;
       settled = true;
       cancelActive = undefined;
       document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("focusin", onFocusIn, true);
       window.visualViewport?.removeEventListener("resize", layout);
       window.visualViewport?.removeEventListener("scroll", layout);
       window.removeEventListener("resize", layout);
-      stopPageWatch();
+      stopPageWatch?.();
       signal?.removeEventListener("abort", leavePage);
-      stopTheme();
-      host.remove();
-      for (const [node, old] of inert) node.toggleAttribute("inert", old);
+      stopTheme?.();
+      host?.remove();
+      activeSheet = null;
       unlockScroll(restorePosition);
       if (restorePosition && previous instanceof HTMLElement && previous.isConnected) {
         previous.focus({ preventScroll: true });
@@ -401,6 +451,7 @@ function openDialog<T>(
         event.stopImmediatePropagation();
         settle(cancelValue);
       } else if (event.key === "Tab") {
+        if (!shadow) return;
         const focusable = [
           ...shadow.querySelectorAll<HTMLElement>(
             'button:not(:disabled), input:not(:disabled), [tabindex="0"]',
@@ -416,45 +467,60 @@ function openDialog<T>(
         focusable[next]?.focus();
       }
     };
-
-    // 挂在 body 而不是 #layers：#layers 在自动执行时会被整体隐藏，
-    // 我们的弹窗必须留在隐藏范围之外。
-    const host = document.createElement("div");
-    host.id = HOST_ID;
-    const shadow = host.attachShadow({ mode: "open" });
-    const style = element("style");
-    const stopTheme = observeTheme((theme) => {
-      style.textContent = `:host { ${themeVariables(theme)} }${DIALOG_CSS}`;
-    });
-    shadow.append(style);
-    document.body.append(host);
-    document.addEventListener("keydown", onKey, true);
-
-    const { backdrop, focusTarget } = build(settle);
-    shadow.append(backdrop);
-    for (const child of document.body.children) {
-      if (child === host || child.hasAttribute("inert")) continue;
-      inert.set(child, child.hasAttribute("inert"));
-      child.setAttribute("inert", "");
-    }
-    // 手机地址栏、软键盘与缩放改变的是可视视口，按钮始终留在可操作区域。
-    const layout = () => {
-      const viewport = window.visualViewport;
-      backdrop.style.left = `${viewport?.offsetLeft ?? 0}px`;
-      backdrop.style.top = `${viewport?.offsetTop ?? 0}px`;
-      backdrop.style.width = `${viewport?.width ?? innerWidth}px`;
-      backdrop.style.height = `${viewport?.height ?? innerHeight}px`;
+    const onFocusIn = () => {
+      if (!host || !shadow) return;
+      const active = document.activeElement;
+      if (
+        active === host ||
+        (active !== null && host.contains(active)) ||
+        (active !== null && shadow.activeElement === active)
+      ) return;
+      const target = shadow.querySelector<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), [tabindex="0"]',
+      ) ?? focusTarget;
+      target?.focus({ preventScroll: true });
     };
-    const cancel = () => settle(cancelValue);
     const leavePage = () => settle(cancelValue, false);
-    const stopPageWatch = watchPageContext(leavePage);
-    signal?.addEventListener("abort", leavePage, { once: true });
-    cancelActive = cancel;
-    window.visualViewport?.addEventListener("resize", layout);
-    window.visualViewport?.addEventListener("scroll", layout);
-    window.addEventListener("resize", layout);
-    layout();
-    focusTarget?.focus({ preventScroll: true });
+
+    try {
+      // 挂在 body 而不是 #layers：#layers 在自动执行时会被整体隐藏，
+      // 我们的弹窗必须留在隐藏范围之外。
+      host = document.createElement("div");
+      host.id = HOST_ID;
+      shadow = host.attachShadow({ mode: "open" });
+      const style = element("style");
+      stopTheme = observeTheme((theme) => {
+        style.textContent = `:host { ${themeVariables(theme)} }${DIALOG_CSS}`;
+      });
+      shadow.append(style);
+      document.body.append(host);
+      document.addEventListener("keydown", onKey, true);
+      document.addEventListener("focusin", onFocusIn, true);
+
+      const built = build(settle);
+      focusTarget = built.focusTarget;
+      activeSheet = built.sheet;
+      shadow.append(built.backdrop);
+      const { backdrop } = built;
+      // 手机地址栏、软键盘与缩放改变的是可视视口，按钮始终留在可操作区域。
+      layout = () => {
+        const viewport = window.visualViewport;
+        backdrop.style.left = `${viewport?.offsetLeft ?? 0}px`;
+        backdrop.style.top = `${viewport?.offsetTop ?? 0}px`;
+        backdrop.style.width = `${viewport?.width ?? innerWidth}px`;
+        backdrop.style.height = `${viewport?.height ?? innerHeight}px`;
+      };
+      stopPageWatch = watchPageContext(leavePage);
+      signal?.addEventListener("abort", leavePage, { once: true });
+      cancelActive = () => settle(cancelValue);
+      window.visualViewport?.addEventListener("resize", layout);
+      window.visualViewport?.addEventListener("scroll", layout);
+      window.addEventListener("resize", layout);
+      layout();
+      focusTarget?.focus({ preventScroll: true });
+    } catch {
+      settle(cancelValue, false);
+    }
   });
 }
 
