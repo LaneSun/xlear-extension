@@ -1,36 +1,71 @@
-/** 两类弹窗共用页面滚动锁，保留原有内联样式和滚动位置。 */
-export function lockPageScroll(): (restorePosition?: boolean) => void {
+/** 两类弹窗共用页面滚动锁：只拦截背景滚动，不改写页面内联样式。 */
+export interface ScrollLockOptions {
+  /** 允许在弹窗内部滚动；同时传入 composedPath 以支持 Shadow DOM 内部目标识别。 */
+  allowScrollInside?: (
+    target: EventTarget | null,
+    path: readonly EventTarget[],
+  ) => boolean;
+}
+
+const SCROLL_KEYS = new Set([
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  "ArrowUp",
+  "ArrowDown",
+  " ",
+]);
+
+export function lockPageScroll(
+  options?: ScrollLockOptions,
+): (restorePosition?: boolean) => void {
   const root = document.documentElement;
-  const body = document.body;
   const x = window.scrollX;
   const y = window.scrollY;
-  const restore: (() => void)[] = [];
-  const set = (node: HTMLElement, property: string, value: string) => {
-    const previous = node.style.getPropertyValue(property);
-    const priority = node.style.getPropertyPriority(property);
-    // X 已经持有的锁不属于我们；它先解锁时不能把旧 hidden 再写回去。
-    if (previous === value) return;
-    node.style.setProperty(property, value, priority);
-    restore.push(() => {
-      if (
-        node.style.getPropertyValue(property) !== value ||
-        node.style.getPropertyPriority(property) !== priority
-      ) return;
-      if (previous) node.style.setProperty(property, previous, priority);
-      else node.style.removeProperty(property);
-    });
+  const hostLocked = root.style.overflowY === "hidden" ||
+    root.style.getPropertyValue("overflow-y") === "hidden" ||
+    getComputedStyle(root).overflowY === "hidden";
+  const allowed = (event: Event) => {
+    const path = typeof event.composedPath === "function"
+      ? event.composedPath()
+      : event.target
+      ? [event.target]
+      : [];
+    return options?.allowScrollInside?.(event.target, path) === true;
   };
-  if (getComputedStyle(root).scrollbarGutter === "auto") set(root, "scrollbar-gutter", "stable");
-  // 分开保存长属性，避免不同的 x/y 值或 !important 优先级被 shorthand 吞掉。
-  for (const node of [root, body]) {
-    set(node, "overflow-x", "hidden");
-    set(node, "overflow-y", "hidden");
-  }
+
+  const onWheel = (event: Event) => {
+    if (!allowed(event)) event.preventDefault();
+  };
+  const onTouchMove = (event: Event) => {
+    if (!allowed(event)) event.preventDefault();
+  };
+  const onKeyDown = (event: Event) => {
+    const key = (event as KeyboardEvent).key;
+    if (!SCROLL_KEYS.has(key)) return;
+    if (!allowed(event)) event.preventDefault();
+  };
+
+  window.addEventListener("wheel", onWheel, { capture: true, passive: false });
+  window.addEventListener("touchmove", onTouchMove, {
+    capture: true,
+    passive: false,
+  });
+  window.addEventListener("keydown", onKeyDown, true);
+
   let released = false;
   return (restorePosition = true) => {
     if (released) return;
     released = true;
-    restore.reverse().forEach((undo) => undo());
-    if (restorePosition) window.scrollTo({ left: x, top: y, behavior: "instant" });
+    window.removeEventListener("wheel", onWheel, true);
+    window.removeEventListener("touchmove", onTouchMove, true);
+    window.removeEventListener("keydown", onKeyDown, true);
+    if (
+      restorePosition && !hostLocked &&
+      (Math.abs(window.scrollY - y) > 1 || Math.abs(window.scrollX - x) > 1)
+    ) {
+      window.scrollTo({ left: x, top: y, behavior: "instant" });
+    }
   };
 }
